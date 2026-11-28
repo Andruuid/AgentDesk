@@ -428,6 +428,13 @@
           "scope": "window",
           "markdownDescription": "Work items in the Complete phase (or Done) for longer than this many days are moved to the archive once a day (with an Undo). `0` turns auto-archive off."
         },
+        "agentdesk.autoArchiveSessionsDays": {
+          "type": "integer",
+          "default": 14,
+          "minimum": 0,
+          "scope": "window",
+          "markdownDescription": "Sessions marked as done and not active (last saved) for longer than this many days are moved to the archive by the same daily run (with an Undo). Running, waiting and open sessions are never archived. Archived sessions stay searchable and can be restored from the sidebar's Archive. `0` turns it off."
+        },
         "agentdesk.allowRepoLocalContext": {
           "type": "boolean",
           "default": false,
@@ -627,6 +634,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/vscode": "~1.146.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.6.7",

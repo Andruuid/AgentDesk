@@ -3,9 +3,13 @@
 // Layout, top to bottom: notices and the S-34 filter, a compact "Live" strip
 // (sessions running or waiting, any window; hidden when none), one banner per
 // project (tinted with its palette color) with its work items and their
-// sessions (newest activity first, from the host), a quiet "Unfiled" group
-// (sessions without a work item; absent when empty), and, after a big gap
-// at the bottom, the Archive (collapsed; the host fills it only while open).
+// sessions (newest activity first, from the host; done sessions fold into a
+// collapsed "Done (n)" row at the end), a quiet "Unfiled" group (sessions
+// without a work item; absent when empty), and, after a big gap at the
+// bottom, the Archive (collapsed; the host fills it only while open or
+// filtered) with a search box over archived projects, items and sessions.
+// Icons are codicons, as in the old native tree. Hover buttons: Archive on
+// sessions, Restore on archived rows (both also in the context menu).
 //
 // Keyboard: roving tabindex over the rows; Up/Down move, Right/Left
 // expand/collapse (or go to child/parent), Enter/Space activate, Home/End,
@@ -16,6 +20,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -27,6 +32,7 @@ import {
   parseSidebarHostMessage,
   SIDEBAR_MENUS,
   type SidebarArchiveGroup,
+  type SidebarArchivedItem,
   type SidebarColors,
   type SidebarContext,
   type SidebarItem,
@@ -45,11 +51,15 @@ import {
   Chevron,
   ErrorMark,
   External,
+  Codicon,
   More,
   Plus,
   Pulse,
+  Restore,
+  Search,
   Spinner,
   Tray,
+  Warning,
 } from './icons';
 import { relTime } from './relTime';
 
@@ -93,6 +103,10 @@ export interface SidebarAppProps {
 
 const SESSIONS_SHOWN = 6;
 const DEFAULT_OPEN_ITEMS = 2;
+/** Archive search results shown at most (the rest: "refine the search"). */
+const ARCHIVE_HITS_SHOWN = 80;
+/** Contexts whose session rows get the hover "Archive" button. */
+const ARCHIVABLE: ReadonlySet<SidebarContext> = new Set<SidebarContext>(['session', 'session.invalid']);
 
 export function SidebarApp({ post, viewState, initialModel, initialNow }: SidebarAppProps) {
   const theme = useThemeKind();
@@ -102,6 +116,7 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
   const [open, setOpen] = useState<Record<string, boolean>>(persisted.open ?? {});
   const [archiveOpen, setArchiveOpen] = useState(!!persisted.archiveOpen);
   const [more, setMore] = useState<Record<string, boolean>>({});
+  const [archiveQuery, setArchiveQuery] = useState('');
   const [activeKey, setActiveKey] = useState<string | undefined>();
   const [menu, setMenu] = useState<{ x: number; y: number; entries: CardMenuEntry[] } | undefined>();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -154,6 +169,7 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
   );
 
   const toggleArchive = (): void => {
+    if (model?.filter !== undefined) return; // shown open while a filter is set
     const next = !archiveOpen;
     setArchiveOpen(next);
     post({ type: 'archiveOpen', open: next });
@@ -229,11 +245,20 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
   if (!model) return <div className="sidebar sidebar-loading" />;
 
   const colorOf = (c: SidebarColors | undefined): string | undefined => c?.[theme];
+  /** S-34 filter set: its archived matches show in the Archive, which is then open. */
+  const filtered = model.filter !== undefined;
+  const archiveShown = archiveOpen || filtered;
   const empty = !model.projects.length && !model.unfiled.length && !model.filter;
 
   // ---- rows
 
-  const sessionRow = (s: SidebarSession, level: number, parent: string, kind: 'session' | 'archivedSession') => {
+  const sessionRow = (
+    s: SidebarSession,
+    level: number,
+    parent: string,
+    kind: 'session' | 'archivedSession',
+    note: string | undefined = s.itemLabel,
+  ) => {
     const key = `s:${s.file}`;
     const target: SidebarTarget = { kind, id: s.file };
     const command = s.external && kind === 'session' ? OPEN_EXTERNAL_SESSION : OPEN_SESSION;
@@ -253,10 +278,24 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
           <SessionIcon s={s} />
         </span>
         <span className="row-label">{s.title}</span>
-        {s.itemLabel && <span className="row-note">{s.itemLabel}</span>}
+        {note && (
+          <span className="row-note" title={note}>
+            {note}
+          </span>
+        )}
         {s.state === 'needs-input' && <span className="tag tag-attention">needs input</span>}
         {s.owner && <span className="row-note">in {s.owner}</span>}
         <span className="row-time">{relTime(s.time, now)}</span>
+        {ARCHIVABLE.has(s.context) && (
+          <RowAction title="Archive" onRun={() => run('agentdesk.archive', target)}>
+            <ArchiveBox />
+          </RowAction>
+        )}
+        {kind === 'archivedSession' && (
+          <RowAction title="Restore" onRun={() => run('agentdesk.restore', target)}>
+            <Restore />
+          </RowAction>
+        )}
         <RowMore onOpen={(e) => openMenu(e, s.context, target)} />
       </div>
     );
@@ -288,6 +327,36 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
     );
   };
 
+  /** Active sessions, then the done ones folded into a quiet "Done (n)" row (collapsed by default). */
+  const sessionsWithDone = (sessions: readonly SidebarSession[], level: number, parent: string) => {
+    const active = sessions.filter((s) => s.state !== 'done');
+    const done = sessions.filter((s) => s.state === 'done');
+    const doneKey = `done:${parent}`;
+    const doneOpen = open[doneKey] ?? false;
+    return (
+      <>
+        {sessionList(active, level, parent, 'session')}
+        {done.length > 0 && (
+          <>
+            <div
+              {...rowProps(doneKey, level, parent)}
+              aria-expanded={doneOpen}
+              className="row row-done"
+              title="Sessions marked as done"
+              onClick={() => toggle(doneKey, doneOpen)}
+            >
+              <span className="row-icon">
+                <Chevron open={doneOpen} />
+              </span>
+              <span className="row-label">Done ({done.length})</span>
+            </div>
+            {doneOpen && <div role="group">{sessionList(done, level + 1, doneKey, 'session')}</div>}
+          </>
+        )}
+      </>
+    );
+  };
+
   const itemRow = (item: SidebarItem, index: number, project: string) => {
     const key = `i:${item.id}`;
     const isOpen = open[key] ?? (index < DEFAULT_OPEN_ITEMS || !!item.live);
@@ -308,6 +377,9 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
           }}
         >
           <span className="row-icon">{has ? <Chevron open={isOpen} /> : null}</span>
+          <span className={`row-icon item-icon${item.icon === 'warning' ? ' icon-warning' : ''}`}>
+            <Codicon name={item.icon ?? (item.phaseUnknown ? 'warning' : 'circle-large-outline')} />
+          </span>
           {item.live && (
             <span
               className={`live-dot live-${item.live}`}
@@ -335,7 +407,7 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
           )}
           <RowMore onOpen={(e) => openMenu(e, item.context, target)} />
         </div>
-        {has && isOpen && <div role="group">{sessionList(item.sessions, 3, key, 'session')}</div>}
+        {has && isOpen && <div role="group">{sessionsWithDone(item.sessions, 3, key)}</div>}
       </div>
     );
   };
@@ -360,7 +432,7 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
           }}
         >
           <span className={`banner-glyph${p.emoji ? ' banner-glyph-emoji' : ''}`} aria-hidden="true">
-            {p.emoji ?? (p.name.trim()[0] ?? '?').toUpperCase()}
+            {p.emoji ?? <Codicon name={p.icon ?? 'project'} />}
           </span>
           <span className="banner-name">{p.name}</span>
           <span className="banner-meta">
@@ -427,58 +499,98 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
   const unfiledOpen = open[unfiledKey] ?? true;
   const inboxTarget: SidebarTarget = { kind: 'inbox', id: '' };
 
-  const archiveGroup = (g: SidebarArchiveGroup) => {
+  /** An archived project group's header row; `isOpen` undefined = a flat search hit (not expandable). */
+  const archiveGroupRow = (g: SidebarArchiveGroup, level: number, isOpen?: boolean) => {
     const key = `ag:${g.key}`;
-    const isOpen = open[key] ?? false;
     const color = colorOf(g.colors);
     const target: SidebarTarget = { kind: 'archivedProject', id: g.slug ?? '' };
     const context: SidebarContext = g.restorable ? 'archive.project' : 'archive.group';
     return (
+      <div
+        key={key}
+        {...rowProps(key, level, 'archive')}
+        {...(isOpen !== undefined ? { 'aria-expanded': isOpen } : {})}
+        className="row archive-group"
+        onClick={() => isOpen !== undefined && toggle(key, isOpen)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openMenu(e, context, target);
+        }}
+      >
+        <span className="row-icon">{isOpen !== undefined ? <Chevron open={isOpen} /> : null}</span>
+        <span className="row-icon" style={color ? { color } : undefined}>
+          {g.key === 'inbox' ? <Tray /> : <Codicon name={g.icon ?? 'project'} />}
+        </span>
+        <span className="row-label">
+          {g.emoji ? `${g.emoji} ` : ''}
+          {g.label}
+        </span>
+        {g.note && <span className="row-note">{g.note}</span>}
+        {g.restorable && (
+          <RowAction title="Restore" onRun={() => run('agentdesk.restore', target)}>
+            <Restore />
+          </RowAction>
+        )}
+        {g.restorable && <RowMore onOpen={(e) => openMenu(e, context, target)} />}
+      </div>
+    );
+  };
+
+  /** An archived work item row; `expanded` undefined = not expandable (no sessions, or a search hit). */
+  const archivedItemRow = (
+    it: SidebarArchivedItem,
+    level: number,
+    parent: string,
+    expanded?: boolean,
+    note?: string,
+  ) => {
+    const ik = `ai:${it.id}`;
+    const t: SidebarTarget = { kind: 'archivedItem', id: it.id };
+    return (
+      <div
+        key={ik}
+        {...rowProps(ik, level, parent)}
+        {...(expanded !== undefined ? { 'aria-expanded': expanded } : {})}
+        className="row item"
+        title={it.tooltip}
+        onClick={() => expanded !== undefined && toggle(ik, expanded)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openMenu(e, 'archive.item', t);
+        }}
+      >
+        <span className="row-icon">{expanded !== undefined ? <Chevron open={expanded} /> : null}</span>
+        <span className="row-icon item-icon">
+          <ArchiveBox />
+        </span>
+        <span className="row-label">{it.label}</span>
+        {note && (
+          <span className="row-note" title={note}>
+            {note}
+          </span>
+        )}
+        <RowAction title="Restore" onRun={() => run('agentdesk.restore', t)}>
+          <Restore />
+        </RowAction>
+        <RowMore onOpen={(e) => openMenu(e, 'archive.item', t)} />
+      </div>
+    );
+  };
+
+  const archiveGroup = (g: SidebarArchiveGroup) => {
+    const key = `ag:${g.key}`;
+    const isOpen = open[key] ?? false;
+    return (
       <div key={key} role="group">
-        <div
-          {...rowProps(key, 2, 'archive')}
-          aria-expanded={isOpen}
-          className="row archive-group"
-          onClick={() => toggle(key, isOpen)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openMenu(e, context, target);
-          }}
-        >
-          <span className="row-icon">
-            <Chevron open={isOpen} />
-          </span>
-          <span className="dot" style={color ? { background: color } : undefined} />
-          <span className="row-label">
-            {g.emoji ? `${g.emoji} ` : ''}
-            {g.label}
-          </span>
-          {g.note && <span className="row-note">{g.note}</span>}
-          {g.restorable && <RowMore onOpen={(e) => openMenu(e, context, target)} />}
-        </div>
+        {archiveGroupRow(g, 2, isOpen)}
         {isOpen && (
           <div role="group">
             {g.items.map((it) => {
               const ik = `ai:${it.id}`;
               const itOpen = open[ik] ?? false;
-              const t: SidebarTarget = { kind: 'archivedItem', id: it.id };
               return (
                 <div key={ik} role="group">
-                  <div
-                    {...rowProps(ik, 3, key)}
-                    {...(it.sessions.length ? { 'aria-expanded': itOpen } : {})}
-                    className="row item"
-                    title={it.tooltip}
-                    onClick={() => it.sessions.length && toggle(ik, itOpen)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      openMenu(e, 'archive.item', t);
-                    }}
-                  >
-                    <span className="row-icon">{it.sessions.length ? <Chevron open={itOpen} /> : null}</span>
-                    <span className="row-label">{it.label}</span>
-                    <RowMore onOpen={(e) => openMenu(e, 'archive.item', t)} />
-                  </div>
+                  {archivedItemRow(it, 3, key, it.sessions.length ? itOpen : undefined)}
                   {itOpen && sessionList(it.sessions, 4, ik, 'archivedSession')}
                 </div>
               );
@@ -490,11 +602,58 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
     );
   };
 
+  /**
+   * Archive search: archived projects, work items (label = key + title) and
+   * sessions whose text contains the query, case-insensitively, as one flat
+   * list; sessions carry "Project › Item" as context, and a matching item
+   * brings its sessions along.
+   */
+  const archiveHits = (groups: readonly SidebarArchiveGroup[], query: string) => {
+    const q = query.trim().toLowerCase();
+    const hit = (text: string): boolean => text.toLowerCase().includes(q);
+    const rows: ReactNode[] = [];
+    let total = 0;
+    const add = (row: () => ReactNode): void => {
+      total++;
+      if (rows.length < ARCHIVE_HITS_SHOWN) rows.push(row());
+    };
+    for (const g of groups) {
+      const project = `${g.emoji ? `${g.emoji} ` : ''}${g.label}`;
+      if (g.restorable && hit(g.label)) add(() => archiveGroupRow(g, 2));
+      for (const it of g.items) {
+        const itemHit = hit(it.label);
+        if (itemHit) add(() => archivedItemRow(it, 2, 'archive', undefined, project));
+        for (const s of it.sessions) {
+          if (itemHit || hit(s.title))
+            add(() => sessionRow(s, 2, 'archive', 'archivedSession', `${project} › ${it.label}`));
+        }
+      }
+      for (const s of g.sessions) {
+        if (!hit(s.title) && !(s.itemLabel !== undefined && hit(s.itemLabel))) continue;
+        add(() =>
+          sessionRow(s, 2, 'archive', 'archivedSession', s.itemLabel ? `${project} › ${s.itemLabel}` : project),
+        );
+      }
+    }
+    if (!total) return <div className="quiet-note">Nothing in the archive matches.</div>;
+    const rest = total - rows.length;
+    return (
+      <div role="group">
+        {rows}
+        {rest > 0 && (
+          <div className="quiet-note">
+            {rest} more match{rest === 1 ? '' : 'es'}; refine the search.
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="sidebar" ref={rootRef} role="tree" aria-label="AgentDesk" onKeyDown={onKeyDown}>
       {model.notices.map((n) => (
         <div key={n.text} className={`notice notice-${n.level}`} title={n.tooltip}>
-          {n.level === 'info' ? <Pulse /> : <Attention />}
+          {n.level === 'info' ? <Codicon name="info" /> : n.level === 'error' ? <Codicon name="error" /> : <Warning />}
           <span>{n.text}</span>
         </div>
       ))}
@@ -570,7 +729,7 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
             {...rowProps(unfiledKey, 1)}
             aria-expanded={unfiledOpen}
             className="row section-row"
-            title="Sessions without a work item"
+            title="Chats not attached to a work item"
             onClick={() => toggle(unfiledKey, unfiledOpen)}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -582,10 +741,11 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
             </span>
             <Tray />
             <span className="row-label">Unfiled</span>
+            <span className="row-note section-sub">not attached to a work item</span>
             <span className="section-count">{model.unfiled.length}</span>
             <RowMore onOpen={(e) => openMenu(e, 'inbox', inboxTarget)} />
           </div>
-          {unfiledOpen && <div role="group">{sessionList(model.unfiled, 2, unfiledKey, 'session')}</div>}
+          {unfiledOpen && <div role="group">{sessionsWithDone(model.unfiled, 2, unfiledKey)}</div>}
         </section>
       )}
 
@@ -595,19 +755,42 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
         <section className="archive">
           <div
             {...rowProps('archive', 1)}
-            aria-expanded={archiveOpen}
+            aria-expanded={archiveShown}
             className="row section-row"
+            title="Old work items and sessions, hidden from the list above; searchable and restorable"
             onClick={toggleArchive}
           >
             <span className="row-icon">
-              <Chevron open={archiveOpen} />
+              <Chevron open={archiveShown} />
             </span>
             <ArchiveBox />
             <span className="row-label">Archive</span>
+            {filtered && <span className="row-note section-sub">filter matches</span>}
           </div>
-          {archiveOpen &&
+          {archiveShown && !filtered && (
+            <div className="archive-search">
+              <Search />
+              <input
+                type="search"
+                value={archiveQuery}
+                placeholder="Search the archive"
+                aria-label="Search the archive"
+                spellCheck={false}
+                onChange={(e) => setArchiveQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape') setArchiveQuery('');
+                }}
+              />
+            </div>
+          )}
+          {archiveShown &&
             (model.archive ? (
-              <div role="group">{model.archive.map(archiveGroup)}</div>
+              archiveQuery.trim() && !filtered ? (
+                archiveHits(model.archive, archiveQuery)
+              ) : (
+                <div role="group">{model.archive.map(archiveGroup)}</div>
+              )
             ) : (
               <div className="quiet-note">Loading…</div>
             ))}
@@ -619,13 +802,34 @@ export function SidebarApp({ post, viewState, initialModel, initialNow }: Sideba
   );
 }
 
+/** As the old tree (sessionNode.ts): live status first, then external, error, done, else a chat. */
 function SessionIcon({ s }: { s: SidebarSession }) {
   if (s.state === 'running') return <Spinner />;
   if (s.state === 'needs-input') return <Attention />;
+  if (s.external) return <External />;
   if (s.state === 'error') return <ErrorMark />;
   if (s.state === 'done') return <Check />;
-  if (s.external) return <External />;
   return <Chat />;
+}
+
+function RowAction({ title, onRun, children }: { title: string; onRun(): void; children: ReactNode }) {
+  return (
+    <span className="row-actions">
+      <button
+        type="button"
+        tabIndex={-1}
+        className="icon-btn"
+        title={title}
+        aria-label={title}
+        onClick={(e: MouseEvent<HTMLButtonElement>) => {
+          e.stopPropagation();
+          onRun();
+        }}
+      >
+        {children}
+      </button>
+    </span>
+  );
 }
 
 function RowMore({ onOpen }: { onOpen(e: { clientX: number; clientY: number }): void }) {

@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { z } from 'zod';
 import type { SidebarWebviewToHost } from '../../../src/shared/protocol/sidebar';
 import { SidebarApp } from './SidebarApp';
+// Codicon font + classes (bundled; Vite emits codicon.ttf beside sidebar.css).
+import '@vscode/codicons/dist/codicon.css';
 import './sidebar.css';
 
 declare function acquireVsCodeApi(): {

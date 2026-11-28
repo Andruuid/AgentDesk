@@ -28,6 +28,14 @@ button {
   width: 16px;
   height: 16px;
 }
+/* Codicons (bundled font): one glyph box, centered like the native tree. */
+.ico.codicon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 16px;
+}
 
 .sidebar {
   display: flex;
@@ -61,6 +69,9 @@ button {
 }
 .row[aria-level='4'] {
   --indent: 38px;
+}
+.row[aria-level='5'] {
+  --indent: 56px;
 }
 
 .row:hover {
@@ -132,6 +143,7 @@ button {
 }
 @media (prefers-reduced-motion: reduce) {
   .spin,
+  .codicon-modifier-spin,
   .chevron {
     animation: none;
     transition: none;
@@ -241,6 +253,10 @@ button {
   line-height: 1;
 }
 
+.banner-glyph .codicon {
+  font-size: 16px;
+}
+
 .banner-glyph-emoji {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
   font-size: 15px;
@@ -276,6 +292,7 @@ button {
 .banner-live .ico {
   width: 13px;
   height: 13px;
+  font-size: 13px;
 }
 .banner-live.attention {
   color: var(--vscode-notificationsWarningIcon-foreground, var(--vscode-editorWarning-foreground));
@@ -342,6 +359,22 @@ button {
 }
 .live-dot.live-needs-input {
   background: var(--vscode-notificationsWarningIcon-foreground, var(--vscode-editorWarning-foreground));
+}
+
+.item-icon {
+  opacity: 0.9;
+}
+.icon-warning {
+  color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground));
+}
+
+/* The quiet "Done (n)" fold at the end of a session list. */
+.row-done .row-label {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+.row-done .row-icon {
+  opacity: 0.6;
 }
 
 .row.session .row-label {
@@ -426,6 +459,7 @@ button {
 .section-title .ico {
   width: 13px;
   height: 13px;
+  font-size: 13px;
 }
 
 .section-count {
@@ -459,6 +493,11 @@ button {
 .unfiled {
   margin-top: 18px;
 }
+.section-row .section-sub {
+  flex: 0 1 auto;
+  font-size: 0.82em;
+  opacity: 0.8;
+}
 
 .spacer {
   flex: 1 1 auto;
@@ -477,6 +516,37 @@ button {
 }
 .archive-group .row-label {
   font-weight: 500;
+}
+
+.archive-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 4px 6px 22px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+.archive-search:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+.archive-search .ico {
+  opacity: 0.7;
+}
+.archive-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: none;
+  outline: none;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+.archive-search input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
 }
 
 /* ---- notices, filter, empty ------------------------------------------------ */

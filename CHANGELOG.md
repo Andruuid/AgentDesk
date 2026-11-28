@@ -25,6 +25,16 @@ on the Copilot plan" (S-39 to S-41) is parked until after v1.
   there are any), Today became a compact "Live" strip, the billing route left
   the row (still in the tooltip), and the Archive sits at the bottom after a
   gap. All former context-menu actions are on right-click and "…".
+- Sidebar: the codicons are back (project icon in its color, phase icons on
+  work items, session status icons), from the bundled `@vscode/codicons`
+  font. Done sessions fold into a collapsed "Done (n)" row per work item
+  (and in Unfiled). Sessions have an Archive hover button; done sessions not
+  active for `agentdesk.autoArchiveSessionsDays` (default 14, `0` = off) are
+  archived by the daily auto-archive run (with Undo; never live or open
+  ones). The Archive has a search box (projects, items by key and title,
+  sessions, with project › item as context) and Restore on hover and in the
+  menu; a tree filter also shows its archived matches there. **Open
+  Session** lists archived sessions as "(archived)" with a Restore button.
 - Tree with Today, Inbox, projects (color, icon), work items (phase, labels),
   sessions (live status) and Archive; filter with the search syntax;
   needs-input badge.

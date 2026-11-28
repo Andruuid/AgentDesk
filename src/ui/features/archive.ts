@@ -10,7 +10,9 @@
 //   to restore that first.
 // - Auto-archive: Done items older than `agentdesk.autoArchiveDays` once a
 //   day (on activation, when the vault becomes writable, hourly check),
-//   with an Undo that restores the batch (core/workflow/autoArchive).
+//   with an Undo that restores the batch (core/workflow/autoArchive). The
+//   same run archives done sessions not active for
+//   `agentdesk.autoArchiveSessionsDays` (never live or open ones).
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -28,10 +30,12 @@ import { itemLabel, type ItemEntry } from '../../core/vault/itemRepo';
 import { pathKey, type SessionEntry } from '../../core/vault/sessionRepo';
 import {
   AUTO_ARCHIVE_STATE_FILE,
+  DEFAULT_AUTO_ARCHIVE_SESSIONS_DAYS,
   autoArchiveCandidates,
   readLastRunFile,
   resolveAutoArchiveDays,
   runAutoArchive,
+  sessionArchiveCandidates,
   writeLastRunFile,
 } from '../../core/workflow/autoArchive';
 import { ROOT_KIND, type AgentDeskNode } from '../tree/agentDeskTree';
@@ -92,7 +96,11 @@ export const archiveFeature: Feature = {
       vscode.commands.registerCommand(RESTORE_COMMAND, (arg?: unknown) => restoreCommand(ctx, arg)),
       vscode.commands.registerCommand(RUN_AUTO_ARCHIVE_COMMAND, () => daily(true)),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('agentdesk.autoArchiveDays')) void daily();
+        if (
+          e.affectsConfiguration('agentdesk.autoArchiveDays') ||
+          e.affectsConfiguration('agentdesk.autoArchiveSessionsDays')
+        )
+          void daily();
       }),
       { dispose: () => (clearInterval(timer), lockListener.dispose()) },
     );
@@ -341,11 +349,20 @@ async function pickArchived(ctx: FeatureContext): Promise<ItemEntry | undefined>
 
 // ---------------------------------------------------------------- auto-archive
 
+type AutoCandidate = { kind: 'item'; item: ItemEntry } | { kind: 'session'; session: SessionEntry };
+
 async function autoArchiveOnce(ctx: FeatureContext, stateFile: string, force: boolean): Promise<void> {
-  const days = resolveAutoArchiveDays(vscode.workspace.getConfiguration('agentdesk').get<unknown>('autoArchiveDays'));
-  if (days === 0) {
+  const cfg = vscode.workspace.getConfiguration('agentdesk');
+  const days = resolveAutoArchiveDays(cfg.get<unknown>('autoArchiveDays'));
+  const sessionDays = resolveAutoArchiveDays(
+    cfg.get<unknown>('autoArchiveSessionsDays'),
+    DEFAULT_AUTO_ARCHIVE_SESSIONS_DAYS,
+  );
+  if (days === 0 && sessionDays === 0) {
     if (force)
-      void vscode.window.showInformationMessage('AgentDesk: auto-archive is off (agentdesk.autoArchiveDays is 0).');
+      void vscode.window.showInformationMessage(
+        'AgentDesk: auto-archive is off (agentdesk.autoArchiveDays and agentdesk.autoArchiveSessionsDays are 0).',
+      );
     return;
   }
   if (!ctx.writeLock.isWritable) {
@@ -355,23 +372,46 @@ async function autoArchiveOnce(ctx: FeatureContext, stateFile: string, force: bo
   await ctx.catalog.ready();
   if (!ctx.catalog.vaultExists) return;
   const root = ctx.vaultRoot();
-  const result = await runAutoArchive(
+  const candidates = (): AutoCandidate[] => {
+    const now = Date.now();
+    const items = autoArchiveCandidates(ctx.catalog.allItems(), {
+      days,
+      phases: configuredPhases(),
+      now,
+      isBlocked: (item) =>
+        isInArchive(root, item.dir) || blocker(ctx, { kind: 'item', id: item.id }, item.dir) !== undefined,
+    });
+    const moving = new Set(items.map((i) => i.id));
+    const sessions = sessionArchiveCandidates(ctx.catalog.allSessions(), {
+      days: sessionDays,
+      now,
+      // Conservative: never a live or open session; sessions of an item that moves (or is archived) go with it.
+      isBlocked: (s) =>
+        isInArchive(root, s.file) ||
+        (s.itemId !== undefined && (moving.has(s.itemId) || ctx.catalog.item(s.itemId)?.archived === true)) ||
+        blocker(ctx, { kind: 'session', id: s.id }, s.file) !== undefined,
+    });
+    return [
+      ...items.map((item) => ({ kind: 'item' as const, item })),
+      ...sessions.map((session) => ({ kind: 'session' as const, session })),
+    ];
+  };
+  const archivedKinds: AutoCandidate['kind'][] = [];
+  const result = await runAutoArchive<MoveResult, AutoCandidate>(
     {
       lock: ctx.vaultLock,
       readLastRun: () => readLastRunFile(stateFile),
       writeLastRun: (ms) => writeLastRunFile(stateFile, ms),
-      candidates: () =>
-        autoArchiveCandidates(ctx.catalog.allItems(), {
-          days,
-          phases: configuredPhases(),
-          now: Date.now(),
-          isBlocked: (item) =>
-            isInArchive(root, item.dir) || blocker(ctx, { kind: 'item', id: item.id }, item.dir) !== undefined,
-        }),
-      archive: (item) =>
-        archive(root, { kind: 'item', projectSlug: item.projectSlug, folder: item.folder }, deps(ctx), {
-          locked: true,
-        }),
+      candidates,
+      archive: async (c) => {
+        const target: ArchiveTarget =
+          c.kind === 'item'
+            ? { kind: 'item', projectSlug: c.item.projectSlug, folder: c.item.folder }
+            : { kind: 'session', file: c.session.file };
+        const moved = await archive(root, target, deps(ctx), { locked: true });
+        archivedKinds.push(c.kind);
+        return moved;
+      },
       now: Date.now,
     },
     force,
@@ -379,22 +419,28 @@ async function autoArchiveOnce(ctx: FeatureContext, stateFile: string, force: bo
   if (!result.ran) return;
   await afterMove(ctx, result.archived);
   for (const f of result.failed) {
-    ctx.log.warn(`Auto-archive: ${f.item.id}: ${f.error instanceof Error ? f.error.message : String(f.error)}`);
+    const what = f.item.kind === 'item' ? f.item.item.id : f.item.session.file;
+    ctx.log.warn(`Auto-archive: ${what}: ${f.error instanceof Error ? f.error.message : String(f.error)}`);
   }
-  const n = result.archived.length;
-  ctx.log.info(`Auto-archive: archived ${n} work item(s) in Done for more than ${days} days.`);
-  if (!n) {
+  const n = archivedKinds.filter((k) => k === 'item').length;
+  const m = archivedKinds.length - n;
+  ctx.log.info(
+    `Auto-archive: archived ${n} work item(s) in Done for more than ${days} days and ${m} done session(s) inactive for more than ${sessionDays} days.`,
+  );
+  if (!n && !m) {
     if (force)
-      void vscode.window.showInformationMessage(`AgentDesk: no work item has been in Done for more than ${days} days.`);
+      void vscode.window.showInformationMessage(
+        'AgentDesk: nothing to auto-archive (no work item long in Done, no done session long inactive).',
+      );
     return;
   }
+  const plural = (k: number, word: string): string => `${k} ${word}${k === 1 ? '' : 's'}`;
+  const parts = [
+    ...(n ? [`${plural(n, 'work item')} in Done for more than ${plural(days, 'day')}`] : []),
+    ...(m ? [`${plural(m, 'done session')} inactive for more than ${plural(sessionDays, 'day')}`] : []),
+  ];
   // Not awaited: an unanswered notification must not hold up the next check.
-  void vscode.window
-    .showInformationMessage(
-      `AgentDesk: archived ${n} work item${n === 1 ? '' : 's'} in Done for more than ${days} day${days === 1 ? '' : 's'}.`,
-      'Undo',
-    )
-    .then((choice) => {
-      if (choice === 'Undo') void restoreMany(ctx, result.archived, 'Undo Auto-Archive');
-    });
+  void vscode.window.showInformationMessage(`AgentDesk: archived ${parts.join(' and ')}.`, 'Undo').then((choice) => {
+    if (choice === 'Undo') void restoreMany(ctx, result.archived, 'Undo Auto-Archive');
+  });
 }
