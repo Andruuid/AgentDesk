@@ -114,7 +114,10 @@ applied with a workspace edit). No shell. Also billed to your Copilot plan.
   claude-code` in a project). If the CLI is missing, too old or logged out,
   new sessions fall back to Copilot with a notice. Copilot never falls back
   onto Claude Code, so a fallback never moves you onto an Anthropic bill.
-- Models: `sonnet`, `opus`, `haiku` and the other aliases your CLI offers.
+- Models: the list your CLI reports (its aliases such as `default`, `opus`,
+  `sonnet`, `haiku`, read once per CLI version without a model call), plus the
+  current models by id (`claude-opus-5-5`, `claude-sonnet-5-5`, …). An older
+  CLI maps its aliases to older models: run `claude update` for the newest ones.
 - Your own Claude Code allow rules don't apply (`settingSources: []`): every
   write and shell command asks in the chat.
 - Billed by Anthropic (your Claude subscription or API account).

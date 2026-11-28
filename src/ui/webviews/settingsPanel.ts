@@ -11,7 +11,8 @@
 // - Provider status: Copilot asks the registry's implementations in order
 //   (SDK, then vscode.lm) via isAvailable/unavailableReason; Claude Code runs
 //   a fresh checkClaudeCli (the provider's own check is cached). No session
-//   is started. Model lists come from the provider's `listModels`.
+//   is started. Model lists come from the provider's `listModels` (Claude
+//   Code: read from the CLI, with a `claude update` hint for an older one).
 
 import * as vscode from 'vscode';
 import { resolveWorktreeRoot } from '../../core/git/worktreeOps';
@@ -19,7 +20,7 @@ import { resolvePhases } from '../../core/model/phases';
 import { readAgentSettings, SETTING_KEYS } from '../../core/settings/agentSettings';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { checkClaudeCli, type ClaudeCliStatus } from '../../providers/claude/availability';
-import { CLAUDE_MODELS } from '../../providers/claude/claudeProvider';
+import { CLAUDE_FALLBACK_MODELS } from '../../providers/claude/claudeModels';
 import type { ProviderRegistry } from '../../providers/registry';
 import type { AgentProvider, ModelInfo } from '../../providers/types';
 import {
@@ -274,12 +275,15 @@ export class SettingsPanel implements vscode.Disposable {
     let models: ModelInfo[] = [];
     let error: string | undefined;
     try {
-      models = lister?.listModels ? await lister.listModels() : provider === 'claude-code' ? [...CLAUDE_MODELS] : [];
+      models = lister?.listModels ? await lister.listModels() : provider === 'claude-code' ? [...CLAUDE_FALLBACK_MODELS] : [];
     } catch (err) {
       error = `Listing the models failed: ${err instanceof Error ? err.message : String(err)}`;
       this.o.log.warn(`Settings: ${provider} ${error}`);
     }
     if (!current()) return;
+    // Claude Code: an older CLI maps its aliases to older models (claudeModels.ts).
+    const note = status.state === 'ok' ? lister?.modelsNote?.() : undefined;
+    if (note) this.post({ type: 'providerStatus', status: { ...status, detail: [status.detail, note].filter(Boolean).join(' ') } });
     this.post({
       type: 'models',
       provider,

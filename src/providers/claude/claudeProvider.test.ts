@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { AgentEvent, StartSessionOptions } from '../types';
-import { ClaudeCodeProvider, type ClaudeSdk } from './claudeProvider';
+import { CLAUDE_FALLBACK_MODELS, ClaudeCodeProvider, type ClaudeSdk } from './claudeProvider';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentdesk-s37-')));
 const cwd = path.join(root, 'repo');
@@ -112,16 +112,62 @@ class FakeQuery {
   }
 }
 
-function fakeSdk() {
+/** The model list probe's query: `supportedModels()` only (no `canUseTool`). */
+class FakeProbe {
+  closed = false;
+  constructor(
+    readonly options: Record<string, unknown>,
+    private readonly answer: () => Promise<unknown[]>,
+  ) {}
+  supportedModels() {
+    return this.answer();
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+export const CLI_MODELS = [
+  {
+    value: 'default',
+    resolvedModel: 'claude-sonnet-5',
+    displayName: 'Default (recommended)',
+    description: 'Sonnet 5 · Efficient for routine tasks',
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    value: 'opus',
+    resolvedModel: 'claude-opus-5',
+    displayName: 'Opus',
+    description: 'Opus 5 · Best for everyday, complex tasks',
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    value: 'haiku',
+    resolvedModel: 'claude-haiku-4-5-20251001',
+    displayName: 'Haiku',
+    description: 'Haiku 4.5 · Fastest for quick answers',
+  },
+];
+
+function fakeSdk(answer: () => Promise<unknown[]> = async () => CLI_MODELS) {
   const queries: FakeQuery[] = [];
+  const probes: FakeProbe[] = [];
   const sdk = {
     query: ({ prompt, options }: { prompt: never; options: Record<string, unknown> }) => {
+      if (!options.canUseTool) {
+        const probe = new FakeProbe(options, answer);
+        probes.push(probe);
+        return probe;
+      }
       const q = new FakeQuery(prompt, options);
       queries.push(q);
       return q;
     },
   } as unknown as ClaudeSdk;
-  return { sdk, queries };
+  return { sdk, queries, probes };
 }
 
 const OK = { ok: true as const, executable: 'C:\\claude.exe', version: '2.1.273' };
@@ -242,10 +288,76 @@ describe('ClaudeCodeProvider', () => {
     await s.dispose();
   });
 
-  it('lists the model aliases without starting the CLI', async () => {
-    const { sdk, queries } = fakeSdk();
-    const models = await provider(sdk).p.listModels();
-    expect(models.map((m) => m.id)).toEqual(['default', 'sonnet', 'opus', 'haiku', 'claude-fable-5-2[1m]']);
+  it('lists the CLI models plus the current ones by id; one probe per CLI executable + version', async () => {
+    const { sdk, queries, probes } = fakeSdk();
+    const { p } = provider(sdk);
+    const models = await p.listModels();
+    expect(models.map((m) => m.id)).toEqual([
+      'default',
+      'opus',
+      'haiku',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+      'claude-fable-5-2',
+    ]);
+    expect(models[1]).toMatchObject({ label: 'Opus (Opus 5)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] });
+    await p.listModels();
+    expect(probes).toHaveLength(1);
+    expect(probes[0]!.closed).toBe(true);
+    expect(probes[0]!.options).toMatchObject({ pathToClaudeCodeExecutable: OK.executable, settingSources: [] });
     expect(queries).toHaveLength(0);
+    expect(p.modelsNote()).toMatch(/Your claude CLI 2\.1\.273 maps its aliases to older models; run `claude update`/);
+  });
+
+  it('a new CLI version is probed again', async () => {
+    const { sdk, probes } = fakeSdk();
+    let version = '2.1.273';
+    const { p } = provider(sdk, async () => ({ ...OK, version }) as never);
+    await p.listModels();
+    version = '2.1.300';
+    // The CLI check is cached for 10 minutes; a fresh provider sees the update.
+    const { p: p2 } = provider(sdk, async () => ({ ...OK, version }) as never);
+    await p2.listModels();
+    expect(probes).toHaveLength(2);
+  });
+
+  it('falls back to the built-in list when the probe fails or times out, and closes the probe', async () => {
+    const failing = fakeSdk(async () => {
+      throw new Error('boom');
+    });
+    const a = provider(failing.sdk);
+    const models = await a.p.listModels();
+    expect(models.map((m) => m.id)).toEqual(CLAUDE_FALLBACK_MODELS.map((m) => m.id));
+    expect(models.map((m) => m.id)).toContain('claude-opus-5-5');
+    expect(a.logs.some((l) => /warn .*model list from the CLI failed \(boom\)/.test(l))).toBe(true);
+    expect(failing.probes[0]!.closed).toBe(true);
+    expect(a.p.modelsNote()).toBeUndefined();
+
+    const hanging = fakeSdk(() => new Promise<never>(() => undefined));
+    const b = new ClaudeCodeProvider({ load: async () => hanging.sdk, check: async () => OK, modelProbeTimeoutMs: 20 });
+    expect((await b.listModels()).map((m) => m.id)).toEqual(CLAUDE_FALLBACK_MODELS.map((m) => m.id));
+    expect(hanging.probes[0]!.closed).toBe(true);
+  });
+
+  it('the built-in list when the CLI is not usable (no probe)', async () => {
+    const { sdk, probes } = fakeSdk();
+    const { p } = provider(sdk, async () => ({ ok: false, reason: 'missing' }) as never);
+    expect((await p.listModels()).map((m) => m.id)).toEqual(CLAUDE_FALLBACK_MODELS.map((m) => m.id));
+    expect(probes).toHaveLength(0);
+  });
+
+  it("maps the chosen effort to the model's levels (none for a model without effort)", async () => {
+    const { sdk, queries } = fakeSdk();
+    const { p } = provider(sdk);
+    await p.listModels();
+    const s = await p.startSession({ ...opts, effort: 'max' });
+    await s.send('x');
+    expect(queries[0]!.options).not.toHaveProperty('effort');
+    await s.dispose();
+    const s2 = await p.startSession({ ...opts, model: 'opus', effort: 'max' });
+    await s2.send('x');
+    expect(queries[1]!.options).toMatchObject({ effort: 'max' });
+    await s2.dispose();
   });
 });

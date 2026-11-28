@@ -35,6 +35,11 @@
 //   conversation found"), a new Claude session gets the saved transcript as
 //   context, with a notice, and its id becomes `providerSessionId`; a
 //   session whose cwd changed gets a warning.
+// - Models (claudeModels.ts): the CLI's `supportedModels()` (no model call,
+//   probed once per executable + version on the first `listModels`, then
+//   the query is closed; never at activation) plus the current models
+//   by id; the built-in list if the probe fails. A session maps the chosen
+//   effort to the model's levels (`ModelInfo.efforts`).
 // - Stop / panel close / deactivation: interrupt, then `close()` (ends the
 //   CLI process). The provider closes every live query on dispose, so no
 //   `claude` process outlives the extension host.
@@ -46,6 +51,7 @@ import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } fro
 import { PathPolicy } from '../../core/agent/pathPolicy';
 import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { promptWithAttachments } from '../../core/context/attachments';
+import { isEffortLevel, mapEffort } from '../effort';
 import { Emitter } from '../emitter';
 import type {
   AgentEvent,
@@ -61,7 +67,17 @@ import type {
 } from '../types';
 import { CLAUDE_QUIET_ENV, checkClaudeCli, type AvailabilityDeps, type ClaudeCliStatus } from './availability';
 import { ClaudeEventMapper, type ClaudeSdkMessage } from './claudeEventMapper';
+import {
+  ClaudeModelCatalog,
+  DEFAULT_MODEL,
+  fallbackModels,
+  outdatedAliasHint,
+  type ClaudeModelList,
+  type CliModelEntry,
+} from './claudeModels';
 import { decideClaudeTool } from './claudePermissionPolicy';
+
+export { CLAUDE_FALLBACK_MODELS, DEFAULT_MODEL, KNOWN_CLAUDE_MODELS } from './claudeModels';
 import { isUnknownSession, planResume, REPLAYED_NOTICE, type GetSessionInfo, type ResumeNotice } from './claudeResume';
 
 /** `query` always; `getSessionInfo` (S-38 resume check) when the bundle has it. */
@@ -79,18 +95,6 @@ export interface CanUseToolOptions {
 const OK_TTL_MS = 10 * 60_000;
 const BAD_TTL_MS = 30_000;
 const ABORT_TIMEOUT_MS = 5000;
-/** The model alias that means "Claude Code's default"; not passed to the SDK. */
-export const DEFAULT_MODEL = 'default';
-
-/** What the picker offers (S-00 `supportedModels()`); aliases, so the CLI resolves them. */
-export const CLAUDE_MODELS: readonly ModelInfo[] = [
-  { id: DEFAULT_MODEL, label: 'Default (Sonnet 5)' },
-  { id: 'sonnet', label: 'Sonnet 5', family: 'claude-sonnet-5' },
-  { id: 'opus', label: 'Opus 5', family: 'claude-opus-5' },
-  { id: 'haiku', label: 'Haiku 4.5', family: 'claude-haiku-4-5' },
-  { id: 'claude-fable-5-2[1m]', label: 'Fable 5.2 (1M context)', family: 'claude-fable-5-2' },
-];
-
 export interface ProviderLog {
   info(message: string): void;
   warn(message: string): void;
@@ -104,6 +108,8 @@ export interface ClaudeProviderOptions {
   check?: () => Promise<ClaudeCliStatus>;
   availability?: AvailabilityDeps;
   now?: () => number;
+  /** Model list probe timeout (tests). */
+  modelProbeTimeoutMs?: number;
 }
 
 export class ClaudeCodeProvider implements AgentProvider {
@@ -116,12 +122,23 @@ export class ClaudeCodeProvider implements AgentProvider {
   private status: { at: number; value: Promise<ClaudeCliStatus> } | undefined;
   private lastLogged: string | undefined;
   private readonly sessions = new Set<ClaudeCodeSession>();
+  private readonly catalog: ClaudeModelCatalog;
+  /** The last model list handed out (effort levels per model for the sessions). */
+  private lastModels: ClaudeModelList | undefined;
+  /** Running model list probes (closed on dispose). */
+  private readonly probes = new Set<Query>();
   private disposed = false;
 
   constructor(private readonly o: ClaudeProviderOptions = {}) {
     this.load = o.load ?? loadSdk;
     this.check = o.check ?? (() => checkClaudeCli(o.availability));
     this.now = o.now ?? Date.now;
+    this.catalog = new ClaudeModelCatalog({
+      probe: (exe, ms) => this.probeModels(exe, ms),
+      ...(o.log ? { log: o.log } : {}),
+      now: this.now,
+      ...(o.modelProbeTimeoutMs ? { timeoutMs: o.modelProbeTimeoutMs } : {}),
+    });
   }
 
   async isAvailable(): Promise<boolean> {
@@ -158,9 +175,71 @@ export class ClaudeCodeProvider implements AgentProvider {
     return v;
   }
 
-  /** Aliases (S-00): Claude Code resolves them; no CLI process is started to list them. */
+  private async models(cli: Extract<ClaudeCliStatus, { ok: true }>): Promise<ClaudeModelList> {
+    const list = await this.catalog.get(cli.executable, cli.version);
+    this.lastModels = list;
+    return list;
+  }
+
+  /**
+   * The CLI's own list (`supportedModels()`, no model call) plus the current
+   * models by id (claudeModels.ts); the built-in list when the CLI is not
+   * usable or the probe failed.
+   */
   async listModels(): Promise<ModelInfo[]> {
-    return CLAUDE_MODELS.map((m) => ({ ...m }));
+    const cli = await this.cli();
+    const list = cli.ok && !this.disposed ? await this.models(cli) : undefined;
+    return (list?.models ?? fallbackModels()).map((m) => ({ ...m }));
+  }
+
+  /** Settings page: a hint when the CLI's aliases map to older models. */
+  modelsNote(): string | undefined {
+    const l = this.lastModels;
+    return l?.aliasesOutdated ? outdatedAliasHint(l.version) : undefined;
+  }
+
+  /** `supportedModels()` on a query that never sends a message; closed afterwards (ends the CLI process). */
+  private async probeModels(executable: string, timeoutMs: number): Promise<readonly CliModelEntry[]> {
+    if (this.disposed) throw new Error('the provider was shut down');
+    this.sdk ??= this.load();
+    this.sdk.catch(() => (this.sdk = undefined));
+    const sdk = await this.sdk;
+    if (this.disposed) throw new Error('the provider was shut down');
+    const input = new InputQueue();
+    const query = sdk.query({
+      prompt: input,
+      options: {
+        pathToClaudeCodeExecutable: executable,
+        settingSources: [],
+        env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'agentdesk', ...CLAUDE_QUIET_ENV },
+        stderr: () => undefined,
+      },
+    });
+    this.probes.add(query);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        query.supportedModels() as Promise<readonly CliModelEntry[]>,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      input.end();
+      this.probes.delete(query);
+      try {
+        query.close();
+      } catch {
+        // Already ended.
+      }
+    }
+  }
+
+  /** Effort levels of `model` (undefined = Claude Code's default) from the last list; undefined = unknown. */
+  private effortsFor(model: string | undefined): readonly string[] | undefined {
+    const id = (model ?? DEFAULT_MODEL).toLowerCase();
+    return this.lastModels?.models.find((m) => m.id.toLowerCase() === id)?.efforts;
   }
 
   startSession(opts: StartSessionOptions): Promise<AgentSession> {
@@ -211,6 +290,7 @@ export class ClaudeCodeProvider implements AgentProvider {
       opts,
       executable: cli.executable,
       sdk: () => this.sdk!,
+      efforts: (model) => this.effortsFor(model),
       log: this.o.log,
       onDispose: (s) => this.sessions.delete(s),
     });
@@ -221,6 +301,14 @@ export class ClaudeCodeProvider implements AgentProvider {
   /** Deactivation: ends every live query (and so every `claude` process). */
   async dispose(): Promise<void> {
     this.disposed = true;
+    for (const q of this.probes) {
+      try {
+        q.close();
+      } catch {
+        // Already ended.
+      }
+    }
+    this.probes.clear();
     await Promise.all([...this.sessions].map((s) => s.dispose()));
   }
 }
@@ -239,6 +327,8 @@ interface SessionInit {
   opts: StartSessionOptions;
   executable: string;
   sdk: () => Promise<ClaudeSdk>;
+  /** The model's effort levels (undefined = unknown: the effort is sent as is). */
+  efforts?(model: string | undefined): readonly string[] | undefined;
   log?: ProviderLog;
   onDispose(s: ClaudeCodeSession): void;
 }
@@ -299,6 +389,8 @@ export class ClaudeCodeSession implements AgentSession {
   private lastMessage: SDKUserMessage | undefined;
   private fellBack = false;
   private model: string | undefined;
+  /** The model the live query runs with. */
+  private queryModel: string | undefined;
   private modelChanged = false;
   /** Reasoning effort (SDK `effort`); undefined = Claude Code's default. */
   private effort: EffortLevel | undefined;
@@ -366,7 +458,7 @@ export class ClaudeCodeSession implements AgentSession {
       this.effortChanged = false;
       try {
         // The flag-settings layer; null = the model's default effort.
-        await live.query.applyFlagSettings({ effortLevel: this.effort ?? null });
+        await live.query.applyFlagSettings({ effortLevel: this.sentEffort() ?? null });
       } catch (err) {
         // Not applied live: a new query resumes the session with the `effort` option.
         this.s.log?.warn(`Claude Code session ${this.sessionId}: changing the effort live failed: ${errText(err)}`);
@@ -377,9 +469,30 @@ export class ClaudeCodeSession implements AgentSession {
     }
     if (this.modelChanged) {
       this.modelChanged = false;
+      const before = this.sentEffortFor(this.queryModel);
       await live.query.setModel(sdkModel(this.model));
+      this.queryModel = this.model;
+      // The new model may lack the chosen level: send its closest one.
+      if (this.effort && this.sentEffort() !== before) {
+        await live.query
+          .applyFlagSettings({ effortLevel: this.sentEffort() ?? null })
+          .catch((err: unknown) =>
+            this.s.log?.warn(`Claude Code session ${this.sessionId}: changing the effort live failed: ${errText(err)}`),
+          );
+      }
     }
     live.input.push(message);
+  }
+
+  /** The effort level sent: the chosen one mapped to the model's levels (ModelInfo.efforts), when known. */
+  private sentEffort(): EffortLevel | undefined {
+    return this.sentEffortFor(this.model);
+  }
+
+  private sentEffortFor(model: string | undefined): EffortLevel | undefined {
+    const levels = this.s.efforts?.(model);
+    const sent = levels ? mapEffort(this.effort, levels) : this.effort;
+    return isEffortLevel(sent) ? sent : undefined;
   }
 
   setModel(model: string): void {
@@ -469,13 +582,15 @@ export class ClaudeCodeSession implements AgentSession {
   private options(): Options {
     const { opts } = this.s;
     const model = sdkModel(this.model);
+    const effort = this.sentEffort();
+    this.queryModel = this.model;
     this.stderr = [];
     return {
       cwd: opts.cwd,
       additionalDirectories: [...opts.extraReadDirs],
       pathToClaudeCodeExecutable: this.s.executable,
       ...(model ? { model } : {}),
-      ...(this.effort ? { effort: this.effort } : {}),
+      ...(effort ? { effort } : {}),
       ...(this.exists ? { resume: this._providerSessionId } : { sessionId: this._providerSessionId }),
       includePartialMessages: true,
       permissionMode: 'default',
