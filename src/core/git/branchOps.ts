@@ -50,3 +50,29 @@ export async function createBranch(git: GitExec, repo: string, name: string): Pr
   }
   return { name, created: true };
 }
+
+/** The checked-out branch of `repo`; undefined on a detached HEAD or when git fails. */
+export async function currentBranch(git: GitExec, repo: string): Promise<string | undefined> {
+  const r = await git(['branch', '--show-current'], repo);
+  return r.code === 0 ? r.stdout.trim() || undefined : undefined;
+}
+
+/** True when `git status --porcelain` lists anything (changes or untracked files). */
+export async function isDirty(git: GitExec, repo: string): Promise<boolean> {
+  const r = await git(['status', '--porcelain'], repo);
+  if (r.code !== 0) throw new GitCommandError(`Could not read the status of ${repo}: ${gitErrorText(r)}`, r);
+  return r.stdout.trim().length > 0;
+}
+
+/**
+ * Checks out branch `name` in `repo` (S-30). No stash: git carries
+ * uncommitted changes over when they don't conflict and refuses otherwise;
+ * a refusal throws with git's message. Already on `name` → no-op.
+ */
+export async function checkoutBranch(git: GitExec, repo: string, name: string): Promise<void> {
+  if (name.startsWith('-')) throw new Error(`"${name}" is not a valid branch name.`);
+  if ((await currentBranch(git, repo)) === name) return;
+  // Trailing `--`: `name` is a branch even if a file has the same name.
+  const r = await git(['checkout', name, '--'], repo);
+  if (r.code !== 0) throw new GitCommandError(`Could not check out ${name}: ${gitErrorText(r)}`, r);
+}

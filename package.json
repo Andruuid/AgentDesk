@@ -192,6 +192,19 @@
         "title": "New Work Item from Ticket Text",
         "category": "AgentDesk",
         "icon": "$(clippy)"
+      },
+      {
+        "command": "agentdesk.quickSwitch",
+        "title": "Switch to Work Item",
+        "category": "AgentDesk",
+        "icon": "$(arrow-swap)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "agentdesk.quickSwitch",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
       }
     ],
     "menus": {
