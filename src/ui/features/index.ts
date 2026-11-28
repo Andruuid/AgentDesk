@@ -26,6 +26,7 @@ import { itemsFeature } from './items';
 import { labelsFeature } from './labels';
 import { notificationsFeature } from './notifications';
 import { projectsFeature } from './projects';
+import { repoContextFeature } from './repoContext';
 import { sessionsFeature } from './sessions';
 import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
@@ -115,6 +116,7 @@ const FEATURES: readonly Feature[] = [
   contextFilesFeature,
   archiveFeature,
   todayFeature,
+  repoContextFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

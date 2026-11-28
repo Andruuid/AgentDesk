@@ -181,9 +181,20 @@
         "command": "agentdesk.runAutoArchive",
         "title": "Run Auto-Archive Now",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.createRepoLocalContext",
+        "title": "Create Repo-Local Context Folder",
+        "category": "AgentDesk"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "agentdesk.createRepoLocalContext",
+          "when": "config.agentdesk.allowRepoLocalContext"
+        }
+      ],
       "view/title": [
         {
           "command": "agentdesk.refreshTree",
@@ -391,6 +402,11 @@
           "minimum": 0,
           "scope": "window",
           "markdownDescription": "Work items in the Done phase for longer than this many days are moved to the archive once a day (with an Undo). `0` turns auto-archive off."
+        },
+        "agentdesk.allowRepoLocalContext": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Offer \"Create Repo-Local Context Folder\": creates `.agentdesk-context/` in a repo and lists it in the repo's local `.git/info/exclude` (never `.gitignore`). Off by default; keep vault content in the vault where possible."
         }
       }
     },

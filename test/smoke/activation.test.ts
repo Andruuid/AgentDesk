@@ -45,6 +45,7 @@ describe('AgentDesk activation', () => {
       'agentdesk.archive',
       'agentdesk.restore',
       'agentdesk.runAutoArchive',
+      'agentdesk.createRepoLocalContext',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }
