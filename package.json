@@ -186,6 +186,12 @@
         "command": "agentdesk.createRepoLocalContext",
         "title": "Create Repo-Local Context Folder",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.newItemFromTicket",
+        "title": "New Work Item from Ticket Text",
+        "category": "AgentDesk",
+        "icon": "$(clippy)"
       }
     ],
     "menus": {
@@ -222,6 +228,11 @@
           "command": "agentdesk.newItem",
           "when": "view == agentdesk.tree && viewItem == project",
           "group": "1_create@0"
+        },
+        {
+          "command": "agentdesk.newItemFromTicket",
+          "when": "view == agentdesk.tree && viewItem == project",
+          "group": "1_create@1"
         },
         {
           "command": "agentdesk.renameItem",
@@ -407,6 +418,12 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "Offer \"Create Repo-Local Context Folder\": creates `.agentdesk-context/` in a repo and lists it in the repo's local `.git/info/exclude` (never `.gitignore`). Off by default; keep vault content in the vault where possible."
+        },
+        "agentdesk.worktreeRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Folder for git worktrees created by \"New Work Item from Ticket Text\", laid out as `<root>/<project>/<item>`. Must be outside the vault. Empty means `C:\\AgentDeskWorktrees` on Windows and `~/AgentDeskWorktrees` elsewhere."
         }
       }
     },
