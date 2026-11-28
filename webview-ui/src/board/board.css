@@ -170,3 +170,98 @@ button.secondary {
   color: var(--vscode-button-secondaryForeground);
   background: var(--vscode-button-secondaryBackground);
 }
+
+/* S-11: filter bar, live dot, branch / sessions, review hint. */
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 12px 0;
+}
+
+.filter-bar select,
+.filter-bar input[type='search'] {
+  padding: 2px 4px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 2px;
+  font: inherit;
+}
+
+.filter-bar input[type='search'] {
+  flex: 0 1 260px;
+  min-width: 120px;
+}
+
+.filter-bar select:focus,
+.filter-bar input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.filter-done {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.filter-count {
+  margin-left: auto;
+  color: var(--vscode-descriptionForeground);
+}
+
+.card-project {
+  margin-left: auto;
+}
+
+.card-live {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.card-live-running {
+  background: var(--vscode-charts-blue);
+}
+
+.card-live-needs-input {
+  background: var(--vscode-charts-yellow);
+}
+
+.card-meta {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.card-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.card-sessions {
+  flex: 0 0 auto;
+}
+
+button.card-hint {
+  margin-top: 6px;
+  padding: 0 6px;
+  font-size: 0.85em;
+  color: var(--vscode-textLink-foreground);
+  background: transparent;
+  border: 1px dashed var(--vscode-textLink-foreground);
+  border-radius: 8px;
+}
+
+button.card-hint:hover {
+  color: var(--vscode-textLink-activeForeground);
+}

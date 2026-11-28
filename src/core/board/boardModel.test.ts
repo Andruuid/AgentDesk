@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { defaultPhases } from '../model/phases';
+import type { LiveStatus } from '../session/liveStatus';
 import type { ItemEntry } from '../vault/itemRepo';
+import type { SessionEntry } from '../vault/sessionRepo';
 import { buildBoardModel, phaseForColumn, type BoardInput } from './boardModel';
 
 function item(folder: string, fm: Record<string, unknown> | undefined, projectSlug = 'shop'): ItemEntry {
@@ -60,7 +62,10 @@ describe('buildBoardModel', () => {
       key: 'SHOP-482',
       title: 'Discounts',
       labels: [{ name: 'backend', color: '#58A6FF' }, { name: 'plain' }],
+      sessionCount: 0,
+      providers: [],
     });
+    expect(model.columns.map((c) => c.done)).toEqual([false, false, false, false, false, true]);
     expect(col('New').cards[0]).not.toHaveProperty('color');
   });
 
@@ -89,4 +94,70 @@ describe('buildBoardModel', () => {
     expect(phaseForColumn(defaultPhases(), 'review')?.name).toBe('Review');
     expect(phaseForColumn(defaultPhases(), 'gone')).toBeUndefined();
   });
+
+  it('shows branch, session count, providers and the live dot from catalog and live status', () => {
+    const sessions: Record<string, SessionEntry[]> = {
+      'shop/a': [
+        session('s1', { provider: 'claude-code' }),
+        session('s2', { provider: 'copilot' }),
+        session('old', { provider: 'echo', archived: true }),
+      ],
+      'shop/b': [session('s3', { provider: 'copilot' })],
+    };
+    const live: Record<string, LiveStatus> = { s1: 'running', s3: 'running' };
+    const build = (status: Record<string, LiveStatus>) => {
+      const cards = buildBoardModel(
+        input(
+          [
+            item('a', { key: 'SHOP-482', title: 'A', phase: 'Implementation', branch: ' feature/shop-482 ' }),
+            item('b', { title: 'B', phase: 'New' }),
+          ],
+          { sessionsOf: (id) => sessions[id] ?? [], statusOf: (id) => status[id] },
+        ),
+      ).model.columns.flatMap((c) => c.cards);
+      return { a: cards.find((c) => c.id === 'shop/a')!, b: cards.find((c) => c.id === 'shop/b')! };
+    };
+    const { a, b } = build(live);
+    expect(a).toMatchObject({ branch: 'feature/shop-482', sessionCount: 2, providers: ['claude-code', 'copilot'] });
+    expect(a.live).toBe('running');
+    expect(b.live).toBe('running');
+    expect(build({ ...live, s2: 'needs-input' }).a.live).toBe('needs-input');
+    const idle = build({}).a;
+    expect(idle).not.toHaveProperty('live');
+    expect(idle).not.toHaveProperty('suggest'); // no files touched
+  });
+
+  it('suggests Review for an idle Implementation item with files touched since the phase change', () => {
+    const touched = [session('s1', { filesTouched: ['src/a.ts'], updated: '2026-11-02T00:00:00Z' })];
+    const card = (status?: LiveStatus) =>
+      buildBoardModel(
+        input([item('a', { title: 'A', phase: 'Implementation', phaseChangedAt: '2026-11-01T00:00:00Z' })], {
+          sessionsOf: () => touched,
+          statusOf: () => status,
+        }),
+      ).model.columns.find((c) => c.id === 'implementation')!.cards[0]!;
+    expect(card().suggest).toEqual({ columnId: 'review', phaseName: 'Review' });
+    expect(card('running')).not.toHaveProperty('suggest');
+  });
 });
+
+function session(id: string, over: Partial<SessionEntry> = {}): SessionEntry {
+  return {
+    file: `/v/s/${id}.md`,
+    dir: '/v/s',
+    itemId: 'shop/a',
+    id,
+    title: id,
+    titleSource: 'auto',
+    provider: undefined,
+    model: undefined,
+    status: 'idle',
+    created: '2026-11-01T00:00:00Z',
+    updated: '2026-11-01T00:00:00Z',
+    archived: false,
+    summary: undefined,
+    filesTouched: [],
+    warning: undefined,
+    ...over,
+  };
+}

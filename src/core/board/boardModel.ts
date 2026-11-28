@@ -14,9 +14,17 @@
 //
 // Invalid `item.md` files (no parsed front-matter) are left out with a
 // warning: their phase cannot be written safely.
+//
+// S-11: cards also carry the branch, the count and providers of the item's
+// non-archived sessions (catalog), the live dot (LiveStatusSource; nothing
+// before S-21) and the "Move to Review?" hint (phaseHint.ts). The Done
+// column (phase id or name "done") is marked so the filter can hide it.
 
 import type { BoardCard, BoardColumn, BoardLabel, BoardModel } from '../../shared/protocol/board';
 import { findPhase, type Phase } from '../model/phases';
+import type { LiveStatus } from '../session/liveStatus';
+import type { SessionEntry } from '../vault/sessionRepo';
+import { reviewHint } from './phaseHint';
 import { paletteHex, type ColorTheme } from '../model/projectColors';
 import { compareItems, type ItemEntry } from '../vault/itemRepo';
 import { labelColor } from '../vault/labelRepo';
@@ -25,6 +33,7 @@ import type { ProjectEntry } from '../vault/vaultReader';
 
 export const UNKNOWN_COLUMN_PREFIX = 'unknown:';
 export const NO_PHASE_NAME = 'No phase';
+export const DONE_PHASE = 'done';
 
 export interface BoardInput {
   readonly phases: readonly Phase[];
@@ -33,6 +42,10 @@ export interface BoardInput {
   readonly project: (slug: string) => Pick<ProjectEntry, 'name' | 'project'> | undefined;
   readonly labels: readonly Label[];
   readonly theme: ColorTheme;
+  /** `catalog.sessionsOfItem`; archived sessions are skipped here. Default: none. */
+  readonly sessionsOf?: (itemId: string) => readonly SessionEntry[];
+  /** Live status by session id (`ctx.liveStatus.statusOf`). Default: all idle. */
+  readonly statusOf?: (sessionId: string) => LiveStatus | undefined;
 }
 
 export interface BuiltBoard {
@@ -70,11 +83,13 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
   }
 
   const toCard = (item: ItemEntry): BoardCard => cardOf(item, input);
+  const done = findPhase(phases, DONE_PHASE);
   const columns: BoardColumn[] = phases.map((p) => ({
     id: p.id,
     name: p.name,
     ...optional('color', paletteHex(p.color, theme)),
     unknown: false,
+    done: p === done,
     cards: known.get(p)!.sort(compareItems).map(toCard),
   }));
   for (const [key, group] of [...unknown].sort(([a], [b]) => compareUnknown(a, b))) {
@@ -82,6 +97,7 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
       id: `${UNKNOWN_COLUMN_PREFIX}${key}`,
       name: group.name,
       unknown: true,
+      done: false,
       cards: group.items.sort(compareItems).map(toCard),
     });
   }
@@ -100,6 +116,17 @@ function cardOf(item: ItemEntry, input: BoardInput): BoardCard {
     name,
     ...optional('color', paletteHex(labelColor(input.labels, name), input.theme)),
   }));
+  const sessions = (input.sessionsOf?.(item.id) ?? []).filter((s) => !s.archived);
+  const statusOf = input.statusOf ?? (() => undefined);
+  const live = liveOf(sessions.map((s) => statusOf(s.id)));
+  const providers = [...new Set(sessions.map((s) => s.provider).filter((p): p is string => !!p))].sort();
+  const suggest = reviewHint({
+    phases: input.phases,
+    phase: item.phase,
+    phaseChangedAt: item.item?.phaseChangedAt,
+    sessions,
+    statusOf,
+  });
   return {
     id: item.id,
     projectSlug: item.projectSlug,
@@ -108,7 +135,17 @@ function cardOf(item: ItemEntry, input: BoardInput): BoardCard {
     ...optional('key', item.key),
     title: item.title,
     labels,
+    ...optional('branch', item.item?.branch?.trim() || undefined),
+    sessionCount: sessions.length,
+    providers,
+    ...optional('live', live),
+    ...optional('suggest', suggest && { columnId: suggest.id, phaseName: suggest.name }),
   };
+}
+
+function liveOf(statuses: readonly (LiveStatus | undefined)[]): LiveStatus | undefined {
+  if (statuses.includes('needs-input')) return 'needs-input';
+  return statuses.includes('running') ? 'running' : undefined;
 }
 
 /** "No phase" (empty key) last, the rest alphabetically. */

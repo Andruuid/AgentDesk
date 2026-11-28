@@ -16,11 +16,33 @@ describe('board protocol guards', () => {
   });
 
   it('validates models and colors', () => {
-    const card = { id: 'shop/a', projectSlug: 'shop', projectName: 'Shop', title: 'A', labels: [] };
-    const column = { id: 'new', name: 'New', unknown: false, cards: [card] };
+    const card = {
+      id: 'shop/a',
+      projectSlug: 'shop',
+      projectName: 'Shop',
+      title: 'A',
+      labels: [],
+      sessionCount: 0,
+      providers: [],
+    };
+    const column = { id: 'new', name: 'New', unknown: false, done: false, cards: [card] };
     expect(parseBoardHostMessage({ type: 'model', model: { columns: [column] } }).ok).toBe(true);
     const badColor = { ...column, cards: [{ ...card, color: 'red;background:url(x)' }] };
     expect(parseBoardHostMessage({ type: 'model', model: { columns: [badColor] } }).ok).toBe(false);
     expect(parseBoardHostMessage({ type: 'moveResult', requestId: 2, ok: false, error: 'locked' }).ok).toBe(true);
+    const live = { ...card, live: 'needs-input', suggest: { columnId: 'review', phaseName: 'Review' } };
+    expect(parseBoardHostMessage({ type: 'model', model: { columns: [{ ...column, cards: [live] }] } }).ok).toBe(true);
+    expect(
+      parseBoardHostMessage({ type: 'model', model: { columns: [{ ...column, cards: [{ ...card, live: 'busy' }] }] } })
+        .ok,
+    ).toBe(false);
+  });
+
+  it('validates the filter both ways', () => {
+    const filter = { project: 'shop', label: 'backend', provider: 'claude-code', text: 'x', showDone: true };
+    expect(parseBoardWebviewMessage({ type: 'filter', filter }).ok).toBe(true);
+    expect(parseBoardHostMessage({ type: 'filter', filter: { text: '', showDone: false } }).ok).toBe(true);
+    expect(parseBoardWebviewMessage({ type: 'filter', filter: { ...filter, project: '' } }).ok).toBe(false);
+    expect(parseBoardWebviewMessage({ type: 'filter', filter: { text: 'x' } }).ok).toBe(false);
   });
 });

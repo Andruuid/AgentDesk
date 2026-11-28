@@ -7,6 +7,7 @@
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { LiveStatusRelay } from '../../core/session/liveStatus';
 import { Catalog } from '../../core/vault/catalog';
 import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
@@ -65,6 +66,13 @@ export interface FeatureContext {
    * S-29 (branch detection) and the status bar.
    */
   readonly activeItem: ActiveItemService;
+  /**
+   * Live session status (`running` / `needs-input`) from all windows (S-11
+   * interface). Idle for everything until S-21 calls
+   * `liveStatus.provide(statusBus)`. Board (later tree, Today) read
+   * `statusOf(sessionId)` and re-render on `onDidChange`.
+   */
+  readonly liveStatus: LiveStatusRelay;
 }
 
 export interface Feature {
@@ -99,6 +107,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
   const catalog = new Catalog((message, err) => log.error(message, err));
   const catalogListener = catalog.onDidChange(() => tree.refresh());
   const activeItem = new ActiveItem(extension.workspaceState, catalog);
+  const liveStatus = new LiveStatusRelay();
 
   extension.subscriptions.push(
     log,
@@ -106,6 +115,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     vaultChanged,
     projectsChanged,
     activeItem,
+    liveStatus,
     { dispose: () => (catalogListener.dispose(), catalog.dispose()) },
     vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
     vscode.commands.registerCommand('agentdesk.refreshTree', () => {
@@ -136,6 +146,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     catalog,
     openSessions: new OpenSessions(),
     activeItem,
+    liveStatus,
   };
 
   for (const feature of FEATURES) {

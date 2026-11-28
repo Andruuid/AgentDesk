@@ -17,14 +17,22 @@ const card = (id: string, key: string, title: string) => ({
   key,
   title,
   labels: [{ name: 'backend', color: '#58A6FF' }],
+  sessionCount: 0,
+  providers: [] as string[],
 });
 
 const model: BoardModel = {
   columns: [
-    { id: 'new', name: 'New', unknown: false, cards: [card('shop/482', 'SHOP-482', 'Discount codes')] },
-    { id: 'implementation', name: 'Implementation', unknown: false, cards: [card('shop/1', 'SHOP-1', 'Cart')] },
-    { id: 'review', name: 'Review', unknown: false, cards: [] },
-    { id: 'unknown:qa', name: 'QA', unknown: true, cards: [card('shop/9', 'SHOP-9', 'Odd')] },
+    { id: 'new', name: 'New', unknown: false, done: false, cards: [card('shop/482', 'SHOP-482', 'Discount codes')] },
+    {
+      id: 'implementation',
+      name: 'Implementation',
+      unknown: false,
+      done: false,
+      cards: [card('shop/1', 'SHOP-1', 'Cart')],
+    },
+    { id: 'review', name: 'Review', unknown: false, done: false, cards: [] },
+    { id: 'unknown:qa', name: 'QA', unknown: true, done: false, cards: [card('shop/9', 'SHOP-9', 'Odd')] },
   ],
 };
 
