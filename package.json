@@ -234,6 +234,17 @@
         "command": "agentdesk.rebuildSearchIndex",
         "title": "Rebuild Search Index",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.openInClaudeAgent",
+        "title": "Open in VS Code Claude Agent",
+        "category": "AgentDesk",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "agentdesk.openExternalSession",
+        "title": "Show External Session",
+        "category": "AgentDesk"
       }
     ],
     "keybindings": [
@@ -253,6 +264,14 @@
         {
           "command": "agentdesk.createRepoLocalContext",
           "when": "config.agentdesk.allowRepoLocalContext"
+        },
+        {
+          "command": "agentdesk.openInClaudeAgent",
+          "when": "agentdesk.claudeAgentAvailable"
+        },
+        {
+          "command": "agentdesk.openExternalSession",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -402,6 +421,11 @@
           "command": "agentdesk.continueItem",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "1_open@1"
+        },
+        {
+          "command": "agentdesk.openInClaudeAgent",
+          "when": "view == agentdesk.tree && viewItem == item && agentdesk.claudeAgentAvailable",
+          "group": "1_open@2"
         }
       ],
       "explorer/context": [

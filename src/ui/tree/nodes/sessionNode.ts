@@ -1,10 +1,13 @@
 import * as vscode from 'vscode';
-import { billingLabel, sessionBilling } from '../../../core/session/sessionFile';
+import { EXTERNAL_DESCRIPTION } from '../../../core/session/externalAgent';
+import { billingLabel, sessionBilling, sessionKind } from '../../../core/session/sessionFile';
 import type { SessionEntry } from '../../../core/vault/sessionRepo';
 import type { AgentDeskNode } from '../agentDeskTree';
 
 /** Command a click on a session runs; registered by the chat feature. */
 export const OPEN_SESSION_COMMAND = 'agentdesk.openSession';
+/** S-42: what a click on an external stub session runs; registered by the externalAgent feature. */
+export const OPEN_EXTERNAL_SESSION_COMMAND = 'agentdesk.openExternalSession';
 
 /**
  * A saved session under its work item or the Inbox, from the catalog
@@ -13,6 +16,9 @@ export const OPEN_SESSION_COMMAND = 'agentdesk.openSession';
  * S-37: the billing route is in the tooltip ("Billed: Copilot plan"); the
  * description adds "Anthropic" for Claude Code sessions, the ones billed
  * outside the Copilot plan.
+ * S-42: an external stub (`kind: external`, VS Code's Claude agent) has its
+ * own icon and says where its transcript lives; a click shows that instead
+ * of a chat panel.
  */
 export class SessionNode implements AgentDeskNode {
   static readonly kind = 'session';
@@ -33,6 +39,23 @@ export class SessionNode implements AgentDeskNode {
     }
     const date = formatDate(entry.created);
     const billing = sessionBilling(entry);
+    if (sessionKind(entry) === 'external') {
+      item.command = {
+        command: OPEN_EXTERNAL_SESSION_COMMAND,
+        title: 'Show External Session',
+        arguments: [entry.file],
+      };
+      item.description = `${EXTERNAL_DESCRIPTION} · ${date}`;
+      item.iconPath = new vscode.ThemeIcon('link-external');
+      item.tooltip = [
+        entry.title,
+        entry.externalNote ?? EXTERNAL_DESCRIPTION,
+        ...(billing ? [billingLabel(billing)] : []),
+        entry.file,
+      ].join('\n');
+      item.contextValue = 'session';
+      return item;
+    }
     const billed = billing?.route === 'anthropic' ? ' · Anthropic' : '';
     // Persisted status (S-21): error and done; live status is added by applyLiveStatus.
     if (entry.status === 'error') {
