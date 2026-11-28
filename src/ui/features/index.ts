@@ -18,6 +18,7 @@ import { type AgentDeskNode, AgentDeskTree } from '../tree/agentDeskTree';
 import { StatusBus } from '../../core/session/statusBus';
 import { archiveFeature } from './archive';
 import { boardFeature } from './board';
+import { branchDetectionFeature } from './branchDetection';
 import { chatFeature } from './chat';
 import { contextFilesFeature } from './contextFiles';
 import { inboxFeature } from './inbox';
@@ -119,6 +120,7 @@ const FEATURES: readonly Feature[] = [
   todayFeature,
   repoContextFeature,
   ticketItemsFeature,
+  branchDetectionFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
