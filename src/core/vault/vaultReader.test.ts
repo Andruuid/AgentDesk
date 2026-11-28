@@ -3,13 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { splitFrontMatter } from './frontMatter';
-import {
-  defaultVaultPath,
-  listProjects,
-  parseProjectFile,
-  resolveVaultPath,
-  vaultExists,
-} from './vaultReader';
+import { defaultVaultPath, listProjects, parseProjectFile, resolveVaultPath, vaultExists } from './vaultReader';
 
 const SHOP = `---
 name: Shop Backend

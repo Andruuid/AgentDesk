@@ -7,9 +7,11 @@
 
 import * as vscode from 'vscode';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
+import { WriteLock } from '../../core/vault/writeLock';
 import { AgentDeskTree } from '../tree/agentDeskTree';
 import { inboxFeature } from './inbox';
 import { projectsFeature } from './projects';
+import { vaultGuardFeature } from './vaultGuard';
 
 /** Shared services handed to every feature. Extend by adding fields, never by globals. */
 export interface FeatureContext {
@@ -21,6 +23,11 @@ export interface FeatureContext {
   vaultRoot(): string;
   /** Fires after `agentdesk.vaultPath` changed. The tree is already refreshed. */
   readonly onDidChangeVaultRoot: vscode.Event<string>;
+  /**
+   * Vault write lock, driven by the git-guard (S-02). Starts locked until the
+   * first check passes. Call `writeLock.assertWritable()` before every vault write.
+   */
+  readonly writeLock: WriteLock;
 }
 
 export interface Feature {
@@ -28,10 +35,7 @@ export interface Feature {
   activate(ctx: FeatureContext): void | Promise<void>;
 }
 
-const FEATURES: readonly Feature[] = [
-  inboxFeature,
-  projectsFeature,
-];
+const FEATURES: readonly Feature[] = [inboxFeature, projectsFeature, vaultGuardFeature];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
 
@@ -61,6 +65,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     tree,
     vaultRoot,
     onDidChangeVaultRoot: vaultChanged.event,
+    writeLock: new WriteLock(),
   };
 
   for (const feature of FEATURES) {

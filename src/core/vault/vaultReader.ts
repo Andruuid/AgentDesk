@@ -3,7 +3,7 @@
 // Performance rule 2: each function reads one level only. The tree asks
 // for projects when the root is expanded; nothing below is touched.
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, type Dirent } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -39,10 +39,7 @@ export interface ProjectEntry {
 }
 
 /** Default vault root: `C:\AgentDeskVault` on Windows, `~/AgentDeskVault` elsewhere. */
-export function defaultVaultPath(
-  platform: NodeJS.Platform = process.platform,
-  home: string = os.homedir(),
-): string {
+export function defaultVaultPath(platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
   return platform === 'win32' ? 'C:\\AgentDeskVault' : path.join(home, 'AgentDeskVault');
 }
 
@@ -94,7 +91,7 @@ export function parseProjectFile(
  */
 export async function listProjects(root: string): Promise<ProjectEntry[]> {
   const projectsDir = path.join(root, 'projects');
-  let dirents: import('node:fs').Dirent[];
+  let dirents: Dirent[];
   try {
     dirents = await fs.readdir(projectsDir, { withFileTypes: true });
   } catch (err) {
