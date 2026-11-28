@@ -65,6 +65,16 @@ export class ChatPanel implements vscode.Disposable {
     return this.panel.onDidDispose;
   }
 
+  /** The panel is the active editor tab (S-21: "Mark as Done" from the chat title bar). */
+  get active(): boolean {
+    return !this.disposed && this.panel.active;
+  }
+
+  /** Visible, active and its window has focus (S-21: no notification then). */
+  get focused(): boolean {
+    return !this.disposed && this.panel.visible && this.panel.active && vscode.window.state.focused;
+  }
+
   setTitle(title: string): void {
     if (!this.disposed) this.panel.title = title;
   }

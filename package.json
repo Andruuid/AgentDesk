@@ -134,6 +134,12 @@
         "title": "Open Board",
         "category": "AgentDesk",
         "icon": "$(project)"
+      },
+      {
+        "command": "agentdesk.markSessionDone",
+        "title": "Mark as Done",
+        "category": "AgentDesk",
+        "icon": "$(pass)"
       }
     ],
     "menus": {
@@ -219,6 +225,18 @@
           "command": "agentdesk.setActiveItem",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "0_active@0"
+        },
+        {
+          "command": "agentdesk.markSessionDone",
+          "when": "view == agentdesk.tree && viewItem == session",
+          "group": "2_edit@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "agentdesk.markSessionDone",
+          "when": "activeWebviewPanelId == agentdesk.chat",
+          "group": "navigation"
         }
       ]
     },
@@ -278,6 +296,11 @@
             "Claude Code with Anthropic billing (needs the `claude` CLI; falls back to Copilot until available)."
           ],
           "markdownDescription": "Chat provider for new sessions. Falls back to another available provider with a notice."
+        },
+        "agentdesk.notifications": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show a notification with \"Open\" when a session whose chat panel is hidden or not focused finishes or needs input. A project can turn them off with `notify: false` in its `project.md`."
         }
       }
     },

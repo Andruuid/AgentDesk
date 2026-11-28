@@ -1,7 +1,7 @@
 // Sessions open in a chat panel in this window (S-19). The chat feature adds
 // them; the sessions feature asks here first, so Rename and Move to Work
 // Item on an open session go through its panel's writer (and the panel keeps
-// saving to the new path). S-21 builds live status on the same registry.
+// saving to the new path). S-21 adds focus (notifications) and Mark as Done.
 
 export interface OpenSession {
   readonly sessionId: string;
@@ -11,6 +11,12 @@ export interface OpenSession {
   rename(title: string): Promise<void>;
   /** Moves to another `sessions/` folder; `workItem` undefined = Inbox. */
   moveTo(dir: string, workItem: string | undefined): Promise<void>;
+  /** S-21: its panel is the active editor tab. */
+  active(): boolean;
+  /** S-21: its panel is visible, active and the window focused. */
+  focused(): boolean;
+  /** S-21 "Mark as Done"; absent for a read-only panel (edited on disk instead). */
+  markDone?(): Promise<void>;
 }
 
 export class OpenSessions {

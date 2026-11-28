@@ -30,6 +30,13 @@ export type ChildProvider = (
   parent: AgentDeskNode | undefined,
 ) => readonly AgentDeskNode[] | Promise<readonly AgentDeskNode[]>;
 
+/**
+ * Adjusts the tree item of a node of one kind after `toTreeItem` (S-21:
+ * live status on sessions and items), so a slice can decorate a node type
+ * without editing it or its child provider.
+ */
+export type NodeDecorator = (node: AgentDeskNode, item: vscode.TreeItem) => void;
+
 interface Registration {
   readonly order: number;
   readonly provider: ChildProvider;
@@ -37,6 +44,7 @@ interface Registration {
 
 export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vscode.Disposable {
   private readonly providers = new Map<string, Registration[]>();
+  private readonly decorators = new Map<string, NodeDecorator[]>();
   private readonly changed = new vscode.EventEmitter<AgentDeskNode | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
 
@@ -62,6 +70,19 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
     });
   }
 
+  /** Decorates every node of `kind` (S-21). Call `refresh()` when the decoration's inputs change. */
+  registerDecorator(kind: string, decorator: NodeDecorator): vscode.Disposable {
+    const list = this.decorators.get(kind) ?? [];
+    list.push(decorator);
+    this.decorators.set(kind, list);
+    this.changed.fire(undefined);
+    return new vscode.Disposable(() => {
+      const i = list.indexOf(decorator);
+      if (i >= 0) list.splice(i, 1);
+      this.changed.fire(undefined);
+    });
+  }
+
   /** Re-reads `node`'s children, or the whole tree when omitted. */
   refresh(node?: AgentDeskNode): void {
     this.changed.fire(node);
@@ -69,6 +90,13 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
 
   getTreeItem(node: AgentDeskNode): vscode.TreeItem {
     const item = node.toTreeItem();
+    for (const decorate of this.decorators.get(node.kind) ?? []) {
+      try {
+        decorate(node, item);
+      } catch (err) {
+        this.log.error(`Tree: decorating a ${node.kind} node failed`, err);
+      }
+    }
     if (item.collapsibleState === undefined) {
       item.collapsibleState = this.providers.get(node.kind)?.length
         ? vscode.TreeItemCollapsibleState.Collapsed
@@ -95,5 +123,6 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
   dispose(): void {
     this.changed.dispose();
     this.providers.clear();
+    this.decorators.clear();
   }
 }

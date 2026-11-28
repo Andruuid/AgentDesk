@@ -12,7 +12,7 @@ import { splitFrontMatter } from './frontMatter';
 
 export const PROVIDER_IDS = ['copilot', 'claude-code'] as const;
 
-/** `project.md` front-matter, vault format v1 (S-20 adds the optional `defaultModel`). Unknown keys are kept (hand edits, newer versions). */
+/** `project.md` front-matter, vault format v1 (S-20 adds the optional `defaultModel`, S-21 `notify`). Unknown keys are kept (hand edits, newer versions). */
 export const projectFrontMatterSchema = z
   .object({
     name: z.string().trim().min(1),
@@ -25,6 +25,8 @@ export const projectFrontMatterSchema = z
       .union([z.string(), z.number().transform(String), z.null().transform(() => undefined)])
       .optional()
       .catch(undefined),
+    /** S-21: `false` turns session notifications off for this project; absent = on. */
+    notify: z.boolean().optional().catch(undefined),
   })
   .loose();
 

@@ -2,7 +2,8 @@
 // Inbox, newest first, from the catalog (front-matter only, performance
 // rule 3), plus "Rename Session" and "Move to Work Item…". An open session
 // is renamed / moved through its panel (ctx.openSessions), so the panel
-// keeps saving to the new path; a closed one is edited on disk.
+// keeps saving to the new path; a closed one is edited on disk. S-21 adds
+// "Mark as Done" (tree and chat title bar).
 
 import * as vscode from 'vscode';
 import { itemLabel } from '../../core/vault/itemRepo';
@@ -20,6 +21,7 @@ import type { Feature, FeatureContext } from './index';
 
 export const RENAME_SESSION_COMMAND = 'agentdesk.renameSession';
 export const MOVE_SESSION_COMMAND = 'agentdesk.moveSession';
+export const MARK_SESSION_DONE_COMMAND = 'agentdesk.markSessionDone';
 
 export const sessionsFeature: Feature = {
   id: 'sessions',
@@ -38,6 +40,7 @@ export const sessionsFeature: Feature = {
       }),
       vscode.commands.registerCommand(RENAME_SESSION_COMMAND, (node?: AgentDeskNode) => renameSession(ctx, node)),
       vscode.commands.registerCommand(MOVE_SESSION_COMMAND, (node?: AgentDeskNode) => moveSession(ctx, node)),
+      vscode.commands.registerCommand(MARK_SESSION_DONE_COMMAND, (node?: unknown) => markDone(ctx, node)),
     );
   },
 };
@@ -115,6 +118,36 @@ async function moveSession(ctx: FeatureContext, node?: AgentDeskNode): Promise<v
       },
       picked.dir,
     );
+  });
+}
+
+/**
+ * "Mark as Done" (S-21): from a session node, or from the chat panel's
+ * title bar (no node: the active chat panel), else a picker. Persists
+ * `status: done`; refused while the session is live (here: running; in
+ * another window: always).
+ */
+async function markDone(ctx: FeatureContext, node?: unknown): Promise<void> {
+  if (!ctx.writeLock.isWritable) return showLocked(ctx);
+  const activePanel = node instanceof SessionNode ? undefined : ctx.openSessions.all().find((o) => o.active());
+  const entry = activePanel
+    ? undefined
+    : await sessionOf(ctx, node instanceof SessionNode ? node : undefined, 'Mark as Done');
+  const sessionId = activePanel?.sessionId ?? entry?.id;
+  if (!sessionId) return;
+  await write(ctx, 'Mark as Done', async () => {
+    const open = activePanel ?? ctx.openSessions.get(sessionId);
+    if (open?.markDone) return open.markDone();
+    const owner = ctx.statusBus.ownerOf(sessionId);
+    if (owner && !owner.local) {
+      throw new VaultWriteError(`the session is live in the window "${owner.folder}". Mark it as done there.`);
+    }
+    const file = open?.file ?? entry?.file;
+    if (!file) throw new VaultWriteError('the session has not been saved yet.');
+    await editClosedSession(file, deps(ctx), (doc) => {
+      doc.meta.status = 'done';
+    });
+    if (open) void vscode.window.showInformationMessage('AgentDesk: marked as done.');
   });
 }
 

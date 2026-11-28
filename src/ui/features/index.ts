@@ -14,14 +14,17 @@ import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
 import { ActiveItem, type ActiveItemService } from '../activeItem';
 import { OpenSessions } from '../chat/openSessions';
-import { AgentDeskTree } from '../tree/agentDeskTree';
+import { type AgentDeskNode, AgentDeskTree } from '../tree/agentDeskTree';
+import { StatusBus } from '../../core/session/statusBus';
 import { boardFeature } from './board';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { itemsFeature } from './items';
 import { labelsFeature } from './labels';
+import { notificationsFeature } from './notifications';
 import { projectsFeature } from './projects';
 import { sessionsFeature } from './sessions';
+import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
@@ -73,6 +76,15 @@ export interface FeatureContext {
    * `statusOf(sessionId)` and re-render on `onDidChange`.
    */
   readonly liveStatus: LiveStatusRelay;
+  /**
+   * In-window status bus (S-21). Chat panels report their sessions' status
+   * here (`set` / `remove`); the sessionStatus feature publishes it to the
+   * other windows, merges theirs in and provides it to `liveStatus`. Use
+   * `ownerOf` / `all` / `onDidChangeLocal` beyond the LiveStatusSource shape.
+   */
+  readonly statusBus: StatusBus;
+  /** The AgentDesk tree view (S-21 sets its badge). */
+  readonly treeView: vscode.TreeView<AgentDeskNode>;
 }
 
 export interface Feature {
@@ -93,6 +105,8 @@ const FEATURES: readonly Feature[] = [
   labelsFeature,
   statusBarFeature,
   boardFeature,
+  sessionStatusFeature,
+  notificationsFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
@@ -108,6 +122,8 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
   const catalogListener = catalog.onDidChange(() => tree.refresh());
   const activeItem = new ActiveItem(extension.workspaceState, catalog);
   const liveStatus = new LiveStatusRelay();
+  const statusBus = new StatusBus(windowFolderName());
+  const treeView = vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true });
 
   extension.subscriptions.push(
     log,
@@ -116,8 +132,9 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     projectsChanged,
     activeItem,
     liveStatus,
+    statusBus,
     { dispose: () => (catalogListener.dispose(), catalog.dispose()) },
-    vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
+    treeView,
     vscode.commands.registerCommand('agentdesk.refreshTree', () => {
       void catalog.refresh();
       tree.refresh();
@@ -147,6 +164,8 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     openSessions: new OpenSessions(),
     activeItem,
     liveStatus,
+    statusBus,
+    treeView,
   };
 
   for (const feature of FEATURES) {
@@ -157,4 +176,9 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     }
   }
   log.info(`Activated; vault at ${vaultRoot()}`);
+}
+
+/** How other windows name this one (S-21): its first folder, else the workspace name. */
+function windowFolderName(): string {
+  return vscode.workspace.workspaceFolders?.[0]?.name ?? vscode.workspace.name ?? 'a window without a folder';
 }

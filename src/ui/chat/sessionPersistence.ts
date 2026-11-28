@@ -79,6 +79,20 @@ export class SessionPersistence implements ChatModule {
     if (this.writer.file) await this.save(true);
   }
 
+  /** "Mark as Done" (S-21): persists `status: done`; rethrows when nothing was written. */
+  async markDone(): Promise<void> {
+    const meta = this.doc.meta;
+    const previous = { status: meta.status, updated: meta.updated };
+    meta.status = 'done';
+    meta.updated = new Date().toISOString();
+    try {
+      await this.save(true);
+    } catch (err) {
+      Object.assign(meta, previous);
+      throw err;
+    }
+  }
+
   async moveTo(dir: string, workItem: string | undefined): Promise<void> {
     const meta = this.doc.meta;
     if (workItem) meta.workItem = workItem;
