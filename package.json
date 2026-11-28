@@ -1,0 +1,95 @@
+{
+  "name": "agentdesk",
+  "displayName": "AgentDesk",
+  "description": "Organise AI chat sessions by project, work item and phase, with a context vault outside git.",
+  "version": "0.0.1",
+  "publisher": "agentdesk-dev",
+  "license": "UNLICENSED",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Andruuid/AgentDesk"
+  },
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onView:agentdesk.tree",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentdesk",
+          "title": "AgentDesk",
+          "icon": "media/agentdesk.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentdesk": [
+        {
+          "id": "agentdesk.tree",
+          "name": "AgentDesk"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "agentdesk.refreshTree",
+        "title": "Refresh",
+        "category": "AgentDesk",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentdesk.refreshTree",
+          "when": "view == agentdesk.tree",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AgentDesk",
+      "properties": {
+        "agentdesk.vaultPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Root folder of the AgentDesk vault. Must be outside any git repository. Empty means `C:\\AgentDeskVault` on Windows and `~/AgentDeskVault` elsewhere."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.mjs",
+    "build:prod": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "test": "vitest run",
+    "check": "npm run typecheck && vitest run --changed --passWithNoTests && npm run build",
+    "check:full": "npm run typecheck && vitest run && npm run build",
+    "vscode:prepublish": "npm run build:prod",
+    "package": "vsce package --no-dependencies --skip-license",
+    "ci": "npm run check:full && npm run package"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1",
+    "zod": "^4.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "~22.20.7",
+    "@types/vscode": "~1.146.0",
+    "@vscode/vsce": "^3.6.7",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.2"
+  }
+}

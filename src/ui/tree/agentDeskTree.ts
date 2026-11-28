@@ -1,0 +1,99 @@
+// The AgentDesk tree view's data provider.
+//
+// Conflict rule (S-01): this file knows no concrete node type. Node types
+// live in ./nodes/, and features register "child providers" keyed by the
+// parent node's `kind` ('root' for the top level). A new slice adds nodes
+// under an existing node by registering a provider for that kind, without
+// editing the parent node or this file.
+//
+// Performance rule 2: getChildren(node) only calls the providers
+// registered for that node's kind, so expanding a node reads only its
+// own children.
+
+import * as vscode from 'vscode';
+
+export const ROOT_KIND = 'root';
+
+/** A node in the AgentDesk tree. Implementations live in ./nodes/. */
+export interface AgentDeskNode {
+  /** Node type, e.g. 'project', 'inbox'. Child providers are keyed by it. */
+  readonly kind: string;
+  /**
+   * Builds the tree item. Leave `collapsibleState` undefined to let the tree
+   * decide: collapsed if any child provider is registered for this kind.
+   */
+  toTreeItem(): vscode.TreeItem;
+}
+
+/** Returns the children contributed to `parent` (undefined for the root). */
+export type ChildProvider = (
+  parent: AgentDeskNode | undefined,
+) => readonly AgentDeskNode[] | Promise<readonly AgentDeskNode[]>;
+
+interface Registration {
+  readonly order: number;
+  readonly provider: ChildProvider;
+}
+
+export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vscode.Disposable {
+  private readonly providers = new Map<string, Registration[]>();
+  private readonly changed = new vscode.EventEmitter<AgentDeskNode | undefined>();
+  readonly onDidChangeTreeData = this.changed.event;
+
+  constructor(private readonly log: vscode.LogOutputChannel) {}
+
+  /**
+   * Contributes children under every node of `parentKind`. Lower `order`
+   * comes first. Root order in use: Today 0, Inbox 10, projects 20, Archive 90.
+   */
+  registerChildren(parentKind: string, provider: ChildProvider, order = 50): vscode.Disposable {
+    const list = this.providers.get(parentKind) ?? [];
+    const reg: Registration = { order, provider };
+    list.push(reg);
+    list.sort((a, b) => a.order - b.order);
+    this.providers.set(parentKind, list);
+    this.changed.fire(undefined);
+    return new vscode.Disposable(() => {
+      const current = this.providers.get(parentKind);
+      if (!current) return;
+      const i = current.indexOf(reg);
+      if (i >= 0) current.splice(i, 1);
+      this.changed.fire(undefined);
+    });
+  }
+
+  /** Re-reads `node`'s children, or the whole tree when omitted. */
+  refresh(node?: AgentDeskNode): void {
+    this.changed.fire(node);
+  }
+
+  getTreeItem(node: AgentDeskNode): vscode.TreeItem {
+    const item = node.toTreeItem();
+    if (item.collapsibleState === undefined) {
+      item.collapsibleState = this.providers.get(node.kind)?.length
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None;
+    }
+    return item;
+  }
+
+  async getChildren(node?: AgentDeskNode): Promise<AgentDeskNode[]> {
+    const list = this.providers.get(node ? node.kind : ROOT_KIND) ?? [];
+    const results = await Promise.all(
+      list.map(async ({ provider }) => {
+        try {
+          return await provider(node);
+        } catch (err) {
+          this.log.error(`Tree: loading children of ${node?.kind ?? ROOT_KIND} failed`, err);
+          return [];
+        }
+      }),
+    );
+    return results.flat();
+  }
+
+  dispose(): void {
+    this.changed.dispose();
+    this.providers.clear();
+  }
+}

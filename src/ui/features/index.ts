@@ -1,0 +1,74 @@
+// Feature registry.
+//
+// Conflict rule (S-01): every feature is its own module in this folder and
+// registers its commands, tree children, watchers etc. in `activate`.
+// extension.ts does not grow; a new slice adds its module and ONE line to
+// the FEATURES list below (append-only, so parallel lanes merge cleanly).
+
+import * as vscode from 'vscode';
+import { resolveVaultPath } from '../../core/vault/vaultReader';
+import { AgentDeskTree } from '../tree/agentDeskTree';
+import { inboxFeature } from './inbox';
+import { projectsFeature } from './projects';
+
+/** Shared services handed to every feature. Extend by adding fields, never by globals. */
+export interface FeatureContext {
+  readonly extension: vscode.ExtensionContext;
+  /** The "AgentDesk" output channel. */
+  readonly log: vscode.LogOutputChannel;
+  readonly tree: AgentDeskTree;
+  /** Current vault root from `agentdesk.vaultPath` (default resolved). Read it on each use. */
+  vaultRoot(): string;
+  /** Fires after `agentdesk.vaultPath` changed. The tree is already refreshed. */
+  readonly onDidChangeVaultRoot: vscode.Event<string>;
+}
+
+export interface Feature {
+  readonly id: string;
+  activate(ctx: FeatureContext): void | Promise<void>;
+}
+
+const FEATURES: readonly Feature[] = [
+  inboxFeature,
+  projectsFeature,
+];
+
+export const TREE_VIEW_ID = 'agentdesk.tree';
+
+export async function activateFeatures(extension: vscode.ExtensionContext): Promise<void> {
+  const log = vscode.window.createOutputChannel('AgentDesk', { log: true });
+  const tree = new AgentDeskTree(log);
+  const vaultChanged = new vscode.EventEmitter<string>();
+  const vaultRoot = (): string =>
+    resolveVaultPath(vscode.workspace.getConfiguration('agentdesk').get<string>('vaultPath'));
+
+  extension.subscriptions.push(
+    log,
+    tree,
+    vaultChanged,
+    vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
+    vscode.commands.registerCommand('agentdesk.refreshTree', () => tree.refresh()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration('agentdesk.vaultPath')) return;
+      tree.refresh();
+      vaultChanged.fire(vaultRoot());
+    }),
+  );
+
+  const ctx: FeatureContext = {
+    extension,
+    log,
+    tree,
+    vaultRoot,
+    onDidChangeVaultRoot: vaultChanged.event,
+  };
+
+  for (const feature of FEATURES) {
+    try {
+      await feature.activate(ctx);
+    } catch (err) {
+      log.error(`Feature "${feature.id}" failed to activate`, err);
+    }
+  }
+  log.info(`Activated; vault at ${vaultRoot()}`);
+}

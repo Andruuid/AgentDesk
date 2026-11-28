@@ -1,0 +1,9 @@
+# Allow-list: only the bundle, media and manifest ship.
+**
+!dist/extension.js
+!media/**
+!package.json
+!README.md
+!LICENSE
+# Never ship the SDK spikes (S-00), even if the allow-list grows.
+spikes/**
