@@ -1,9 +1,11 @@
-// In-memory catalog of vault metadata (S-04, items S-06). No vscode import.
+// In-memory catalog of vault metadata (S-04, items S-06, labels S-08). No vscode import.
 //
 // Performance rule 3 ("Metadata, not files"): tree, board, Today, switcher
 // and auto-archive read front-matter from here, never from disk. The
 // catalog loads in the background, then applies batched watcher changes
 // incrementally: only the affected `project.md` / `item.md` files are re-read.
+// `agentdesk.json` is re-read when it changes; its `labels[]` are exposed
+// for the tree and the board (S-10/S-11 need label colors).
 //
 // Extension points (later slices):
 // - S-19 adds sessions as a new map with its own getters and a `sessions`
@@ -17,6 +19,7 @@
 import * as path from 'node:path';
 import { isAtomicTempFile } from './atomicWrite';
 import type { FileChange } from './changeBatcher';
+import { VAULT_CONFIG_FILE, readVaultConfig, type Label } from './vaultConfig';
 import { ITEM_FILE, ITEMS_DIR, compareItems, itemId, listItems, readItemEntry, type ItemEntry } from './itemRepo';
 import { compareProjects, listProjects, readProjectEntry, vaultExists, type ProjectEntry } from './vaultReader';
 
@@ -38,6 +41,8 @@ export interface CatalogChange {
   readonly projects?: EntityDelta;
   /** Present when at least one work item was added, changed or removed (ids `<slug>/<folder>`). */
   readonly items?: EntityDelta;
+  /** True when `labels[]` of `agentdesk.json` changed. */
+  readonly labels?: true;
 }
 
 export interface CatalogDisposable {
@@ -60,6 +65,11 @@ export interface CatalogReader {
   allItems(): readonly ItemEntry[];
   /** One work item by id `<slug>/<folder>`. */
   item(id: string): ItemEntry | undefined;
+  /**
+   * Labels from `agentdesk.json` in file order. Empty when the file is
+   * missing; the last valid list is kept while the file is invalid.
+   */
+  labels(): readonly Label[];
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable;
 }
 
@@ -68,6 +78,7 @@ export type CatalogErrorLogger = (message: string, err: unknown) => void;
 interface State {
   readonly projects: Map<string, ProjectEntry>;
   readonly items: Map<string, ItemEntry>;
+  readonly labels: readonly Label[];
 }
 
 export class Catalog implements CatalogReader {
@@ -75,6 +86,7 @@ export class Catalog implements CatalogReader {
   private _exists = false;
   private bySlug = new Map<string, ProjectEntry>();
   private byItem = new Map<string, ItemEntry>();
+  private labelList: readonly Label[] = [];
   private sorted: readonly ProjectEntry[] | undefined;
   private itemsByProject: Map<string, readonly ItemEntry[]> | undefined;
   private allItemsList: readonly ItemEntry[] | undefined;
@@ -133,6 +145,10 @@ export class Catalog implements CatalogReader {
     return this.byItem.get(id);
   }
 
+  labels(): readonly Label[] {
+    return this.labelList;
+  }
+
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -166,7 +182,8 @@ export class Catalog implements CatalogReader {
       // A project.md that appears in a folder that already has items brings them along.
       for (const slug of plan.projects) if (!this.bySlug.has(slug)) plan.itemLists.add(slug);
 
-      const [projects, itemLists, items] = await Promise.all([
+      const [labels, projects, itemLists, items] = await Promise.all([
+        plan.config ? this.readLabels(root) : this.labelList,
         Promise.all([...plan.projects].map(async (slug) => [slug, await readProjectEntry(root, slug)] as const)),
         Promise.all([...plan.itemLists].map(async (slug) => [slug, await listItems(root, slug)] as const)),
         Promise.all(
@@ -178,7 +195,7 @@ export class Catalog implements CatalogReader {
       ]);
       if (gen !== this.generation) return;
 
-      const next: State = { projects: new Map(this.bySlug), items: new Map(this.byItem) };
+      const next: State = { projects: new Map(this.bySlug), items: new Map(this.byItem), labels };
       for (const [slug, entry] of projects) {
         if (entry) next.projects.set(slug, entry);
         else next.projects.delete(slug);
@@ -208,21 +225,42 @@ export class Catalog implements CatalogReader {
   private async reload(root: string, gen: number): Promise<void> {
     const exists = await vaultExists(root);
     const list = exists ? await listProjects(root) : [];
-    const itemLists = await Promise.all(list.map((p) => listItems(root, p.slug)));
+    const [itemLists, labels] = await Promise.all([
+      Promise.all(list.map((p) => listItems(root, p.slug))),
+      exists ? this.readLabels(root, root === this._root) : [],
+    ]);
     if (gen !== this.generation) return;
     this.commit(
       root,
       exists,
-      { projects: new Map(list.map((p) => [p.slug, p])), items: new Map(itemLists.flat().map((i) => [i.id, i])) },
+      {
+        projects: new Map(list.map((p) => [p.slug, p])),
+        items: new Map(itemLists.flat().map((i) => [i.id, i])),
+        labels,
+      },
       root !== this._root,
     );
+  }
+
+  /** Labels of `agentdesk.json`; an invalid or unreadable file keeps the current list (same root) or gives none. */
+  private async readLabels(root: string, keepOnError = true): Promise<readonly Label[]> {
+    try {
+      const read = await readVaultConfig(root);
+      if (read.config) return read.config.labels;
+      this.logError(`Catalog: ${VAULT_CONFIG_FILE}: ${read.warning}`, undefined);
+    } catch (err) {
+      this.logError(`Catalog: cannot read ${VAULT_CONFIG_FILE}`, err);
+    }
+    return keepOnError ? this.labelList : [];
   }
 
   private commit(root: string, exists: boolean, next: State, reset: boolean): void {
     const projects = diff(this.bySlug, next.projects);
     const items = diff(this.byItem, next.items);
     const vaultExistsChanged = exists !== this._exists;
+    const labels = JSON.stringify(this.labelList) !== JSON.stringify(next.labels);
     this._root = root;
+    this.labelList = next.labels;
     this._exists = exists;
     this.bySlug = next.projects;
     this.byItem = next.items;
@@ -231,8 +269,15 @@ export class Catalog implements CatalogReader {
       this.itemsByProject = undefined;
       this.allItemsList = undefined;
     }
-    if (!reset && !vaultExistsChanged && !projects && !items) return;
-    this.emit({ root, reset, vaultExistsChanged, ...(projects ? { projects } : {}), ...(items ? { items } : {}) });
+    if (!reset && !vaultExistsChanged && !projects && !items && !labels) return;
+    this.emit({
+      root,
+      reset,
+      vaultExistsChanged,
+      ...(projects ? { projects } : {}),
+      ...(items ? { items } : {}),
+      ...(labels ? { labels: true as const } : {}),
+    });
   }
 
   private emit(change: CatalogChange): void {
@@ -265,6 +310,8 @@ export interface ChangePlan {
   readonly itemLists: Set<string>;
   /** Item ids `<slug>/<folder>` whose `item.md` must be re-read. */
   readonly items: Set<string>;
+  /** True when `agentdesk.json` must be re-read (labels). */
+  config: boolean;
 }
 
 /**
@@ -273,19 +320,24 @@ export interface ChangePlan {
  * outside the root and files inside an item folder other than `item.md`
  * (context/, sessions/: later slices) are ignored.
  *
+ * - `agentdesk.json` at the root: re-read the vault config (labels)
  * - `projects/<slug>` (folder created/deleted/moved): project + its items
  * - `projects/<slug>/project.md`: the project only
  * - `projects/<slug>/items`: re-list that project's items
  * - `projects/<slug>/items/<folder>` or `…/<folder>/item.md`: that item only
  */
 export function planChanges(root: string, changes: readonly FileChange[]): 'full' | 'ignore' | ChangePlan {
-  const plan: ChangePlan = { projects: new Set(), itemLists: new Set(), items: new Set() };
+  const plan: ChangePlan = { projects: new Set(), itemLists: new Set(), items: new Set(), config: false };
   for (const change of changes) {
     if (isAtomicTempFile(change.path)) continue;
     const rel = path.relative(root, change.path);
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
     const parts = rel === '' ? [] : rel.split(/[\\/]+/);
     if (parts.length === 0) return 'full';
+    if (parts.length === 1 && parts[0]!.toLowerCase() === VAULT_CONFIG_FILE) {
+      plan.config = true;
+      continue;
+    }
     if (parts[0] !== 'projects') continue;
     if (parts.length === 1) return 'full';
     const slug = parts[1]!;
@@ -301,7 +353,7 @@ export function planChanges(root: string, changes: readonly FileChange[]): 'full
       }
     }
   }
-  return plan.projects.size || plan.itemLists.size || plan.items.size ? plan : 'ignore';
+  return plan.projects.size || plan.itemLists.size || plan.items.size || plan.config ? plan : 'ignore';
 }
 
 function splitId(id: string): [string, string] {

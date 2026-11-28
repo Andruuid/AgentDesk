@@ -86,11 +86,29 @@ describe('Catalog', () => {
         { path: path.join(root, 'projects', 'shop', 'items', 'X-1', 'context', 'ticket.md'), kind: 'changed' },
         { path: path.join(root, 'projects', 'shop', 'items', 'X-1', '.item.md.agentdesk-tmp-abc'), kind: 'created' },
         { path: path.join(os.tmpdir(), 'elsewhere', 'projects', 'x', 'project.md'), kind: 'changed' },
-        { path: path.join(root, 'agentdesk.json'), kind: 'changed' },
       ]),
     ).toBe('ignore');
+    expect(planChanges(root, [{ path: path.join(root, 'agentdesk.json'), kind: 'changed' }])).toMatchObject({
+      config: true,
+    });
     expect(planChanges(root, [{ path: path.join(root, 'projects'), kind: 'deleted' }])).toBe('full');
     expect(planChanges(root, [{ path: root, kind: 'created' }])).toBe('full');
+  });
+
+  it('exposes labels of agentdesk.json and re-reads them when the file changes', async () => {
+    const config = path.join(root, 'agentdesk.json');
+    await fs.writeFile(config, JSON.stringify({ labels: [{ name: 'backend', color: 'orange' }] }));
+    await catalog.load(root);
+    expect(catalog.labels()).toEqual([{ name: 'backend', color: 'orange' }]);
+    events = [];
+    await fs.writeFile(config, JSON.stringify({ labels: [{ name: 'api', color: 'orange' }] }));
+    await catalog.applyChanges([{ path: config, kind: 'changed' }]);
+    expect(catalog.labels()).toEqual([{ name: 'api', color: 'orange' }]);
+    expect(events).toEqual([{ root, reset: false, vaultExistsChanged: false, labels: true }]);
+    // An invalid hand edit keeps the last good list.
+    await fs.writeFile(config, '{ nope');
+    await catalog.applyChanges([{ path: config, kind: 'changed' }]);
+    expect(catalog.labels()).toEqual([{ name: 'api', color: 'orange' }]);
   });
 
   it('a temp file batch never adds a project', async () => {

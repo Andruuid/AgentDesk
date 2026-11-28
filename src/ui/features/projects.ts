@@ -258,7 +258,7 @@ async function pickProvider(title: string, current?: string): Promise<Provider |
 }
 
 /** Palette QuickPick with tinted swatches. Undefined on cancel. */
-async function pickColor(title: string, current?: string): Promise<string | undefined> {
+export async function pickColor(title: string, current?: string): Promise<string | undefined> {
   const picked = await vscode.window.showQuickPick(
     PALETTE.map((c) => ({
       label: c,
