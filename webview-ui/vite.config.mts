@@ -18,6 +18,7 @@ const WEBVIEWS = {
   board: 'src/board/main.tsx',
   item: 'src/item/main.tsx',
   settings: 'src/settings/main.tsx',
+  sidebar: 'src/sidebar/main.tsx',
 } as const;
 
 export default defineConfig(({ mode }) => {

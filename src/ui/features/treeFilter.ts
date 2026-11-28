@@ -17,7 +17,7 @@ import { ArchiveGroupNode, ArchiveRootNode, ArchivedItemNode } from '../tree/nod
 import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
 import { ProjectNode } from '../tree/nodes/projectNode';
-import { isEmptyMatch, treeFilterPredicate } from '../tree/treeFilter';
+import { treeFilterPredicate } from '../tree/treeFilter';
 import type { Feature } from './index';
 
 export const FILTER_TREE_COMMAND = 'agentdesk.filterTree';
@@ -39,7 +39,6 @@ export const treeFilterFeature: Feature = {
       if (!query) {
         match = undefined;
         ctx.tree.setFilter(undefined);
-        ctx.treeView.message = undefined;
         void vscode.commands.executeCommand('setContext', CONTEXT_KEY, false);
         return;
       }
@@ -52,8 +51,8 @@ export const treeFilterFeature: Feature = {
       }
       if (mine !== seq) return;
       match = matchCatalog(ctx.catalog, parsed, hits);
-      ctx.tree.setFilter(treeFilterPredicate(match));
-      ctx.treeView.message = isEmptyMatch(match) ? `Filter "${q}": nothing matches.` : `Filter: ${q}`;
+      // The sidebar shows the query (and "nothing matches") from filterInfo.
+      ctx.tree.setFilter(treeFilterPredicate(match), { query: q, match });
       void vscode.commands.executeCommand('setContext', CONTEXT_KEY, true);
     };
     const run = (): void => void apply().catch((err: unknown) => ctx.log.error('Tree filter failed', err));

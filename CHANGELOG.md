@@ -17,6 +17,14 @@ on the Copilot plan" (S-39 to S-41) is parked until after v1.
 
 ### Tree, board and work item panel
 
+- The sidebar is now a custom webview (`agentdesk.sidebar`) instead of the
+  native tree: projects are full-width banners in their color, work items
+  carry a phase pill, sessions show a relative time and live status and are
+  sorted by last activity (front-matter `updated`), newest first. "Inbox" is
+  gone (sessions without a work item show under a quiet "Unfiled" group when
+  there are any), Today became a compact "Live" strip, the billing route left
+  the row (still in the tooltip), and the Archive sits at the bottom after a
+  gap. All former context-menu actions are on right-click and "…".
 - Tree with Today, Inbox, projects (color, icon), work items (phase, labels),
   sessions (live status) and Archive; filter with the search syntax;
   needs-input badge.
