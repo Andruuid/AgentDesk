@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { branchExists, createBranch, GitCommandError } from './branchOps';
+import { branchExists, checkoutBranch, createBranch, currentBranch, GitCommandError, isDirty } from './branchOps';
 import { runGit } from './gitExec';
 
 let tmp: string;
@@ -54,5 +54,63 @@ describe('createBranch', () => {
     execFileSync('git', ['init', '-q', empty], { windowsHide: true });
     await expect(createBranch(runGit, empty, 'feature/x')).rejects.toBeInstanceOf(GitCommandError);
     expect(await branchExists(runGit, repo, 'nope')).toBe(false);
+  });
+});
+
+describe('isDirty', () => {
+  it('is false for a clean tree and true with changes or untracked files', async () => {
+    expect(await isDirty(runGit, repo)).toBe(false);
+    await fs.writeFile(path.join(repo, 'new.txt'), 'n\n');
+    expect(await isDirty(runGit, repo)).toBe(true);
+    await fs.rm(path.join(repo, 'new.txt'));
+    await fs.writeFile(path.join(repo, 'a.txt'), 'changed\n');
+    expect(await isDirty(runGit, repo)).toBe(true);
+  });
+
+  it('throws outside a repository', async () => {
+    await expect(isDirty(runGit, tmp)).rejects.toBeInstanceOf(GitCommandError);
+  });
+});
+
+describe('checkoutBranch', () => {
+  it('checks out an existing branch; already on it is a no-op', async () => {
+    git(repo, 'branch', 'feature/SHOP-482-x');
+    await checkoutBranch(runGit, repo, 'feature/SHOP-482-x');
+    expect(await currentBranch(runGit, repo)).toBe('feature/SHOP-482-x');
+    await checkoutBranch(runGit, repo, 'feature/SHOP-482-x');
+    expect(git(repo, 'branch', '--show-current')).toBe('feature/SHOP-482-x');
+  });
+
+  it('works when a file has the same name as the branch', async () => {
+    git(repo, 'branch', 'a.txt');
+    await checkoutBranch(runGit, repo, 'a.txt');
+    expect(await currentBranch(runGit, repo)).toBe('a.txt');
+  });
+
+  it('carries non-conflicting changes over without stashing', async () => {
+    git(repo, 'branch', 'feature/y');
+    await fs.writeFile(path.join(repo, 'a.txt'), 'edited\n');
+    await checkoutBranch(runGit, repo, 'feature/y');
+    expect(await currentBranch(runGit, repo)).toBe('feature/y');
+    expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('edited\n');
+    expect(git(repo, 'stash', 'list')).toBe('');
+  });
+
+  it("throws git's message when the checkout would overwrite changes", async () => {
+    git(repo, 'checkout', '-q', '-b', 'feature/z');
+    await fs.writeFile(path.join(repo, 'a.txt'), 'z\n');
+    git(repo, 'commit', '-q', '-am', 'z');
+    git(repo, 'checkout', '-q', 'main');
+    await fs.writeFile(path.join(repo, 'a.txt'), 'local\n');
+    const err = await checkoutBranch(runGit, repo, 'feature/z').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GitCommandError);
+    expect((err as Error).message).toMatch(/^Could not check out feature\/z: .*overwritten/);
+    expect(await currentBranch(runGit, repo)).toBe('main');
+    expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('local\n');
+  });
+
+  it('throws for an unknown branch and refuses option-like names', async () => {
+    await expect(checkoutBranch(runGit, repo, 'nope')).rejects.toBeInstanceOf(GitCommandError);
+    await expect(checkoutBranch(runGit, repo, '-f')).rejects.toThrow(/not a valid branch name/);
   });
 });

@@ -31,6 +31,7 @@ import { repoContextFeature } from './repoContext';
 import { sessionsFeature } from './sessions';
 import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
+import { switcherFeature } from './switcher';
 import { ticketItemsFeature } from './ticketItems';
 import { todayFeature } from './today';
 import { vaultFolderFeature } from './vaultFolder';
@@ -121,6 +122,7 @@ const FEATURES: readonly Feature[] = [
   repoContextFeature,
   ticketItemsFeature,
   branchDetectionFeature,
+  switcherFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

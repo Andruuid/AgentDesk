@@ -3,12 +3,13 @@
 //
 // Commands: "Set Active Work Item" (tree context menu; from the palette it
 // asks), "Clear Active Work Item", and "Pick Active Work Item" — the status
-// bar click. S-30 swaps the click for the quick switcher by changing
-// STATUS_BAR_CLICK_COMMAND; the pick command stays.
+// bar click until S-30, which pointed STATUS_BAR_CLICK_COMMAND at the quick
+// switcher; the pick command stays.
 
 import * as vscode from 'vscode';
 import { activeItemLabel } from '../../core/model/activeItemLabel';
 import { itemLabel, type ItemEntry } from '../../core/vault/itemRepo';
+import { QUICK_SWITCH_COMMAND } from '../switcher/quickSwitcher';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { ItemNode } from '../tree/nodes/itemNode';
 import type { Feature, FeatureContext } from './index';
@@ -17,8 +18,8 @@ import { configuredPhases, pickItem } from './items';
 export const SET_ACTIVE_ITEM_COMMAND = 'agentdesk.setActiveItem';
 export const CLEAR_ACTIVE_ITEM_COMMAND = 'agentdesk.clearActiveItem';
 export const PICK_ACTIVE_ITEM_COMMAND = 'agentdesk.pickActiveItem';
-/** What a status bar click runs; S-30 points it at the quick switcher. */
-export const STATUS_BAR_CLICK_COMMAND = PICK_ACTIVE_ITEM_COMMAND;
+/** What a status bar click runs: the quick switcher (S-30). */
+export const STATUS_BAR_CLICK_COMMAND = QUICK_SWITCH_COMMAND;
 
 export const statusBarFeature: Feature = {
   id: 'statusBar',
