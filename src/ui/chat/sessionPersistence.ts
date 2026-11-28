@@ -200,11 +200,8 @@ export function historyItems(turns: readonly Turn[]): HistoryItem[] {
       out.push({ role: 'tool', text: t.command, tool });
     } else if (t.kind === 'permission') {
       out.push({ role: 'permission', text: t.title, permission: { decision: t.decision, by: t.by } });
-    } else if (t.kind === 'fileEdit') {
-      const verb = t.op === 'create' ? 'Created' : t.op === 'delete' ? 'Deleted' : 'Edited';
-      out.push({ role: 'notice', level: 'info', text: `${verb} ${t.path}` });
     }
-    // S-23 replaces the fileEdit line with files-touched chips.
+    // `fileEdit` turns are shown as files-touched chips (S-23, chat/filesTouched.ts), not as lines.
   }
   return out;
 }

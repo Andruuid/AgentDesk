@@ -5,8 +5,15 @@
 // S-22: tool calls are entries (`tool:<callId>`) that their result
 // completes; permission prompts are entries (`perm:<requestId>`) that
 // `permissionResolved` answers (a rule approval adds an answered entry).
+// S-23: `filesTouched` replaces the session's files-touched chips.
 
-import type { ChatHeaderInfo, HistoryItem, ModelOption, StreamEvent } from '../../../src/shared/protocol/chat';
+import type {
+  ChatHeaderInfo,
+  HistoryItem,
+  ModelOption,
+  StreamEvent,
+  TouchedFileView,
+} from '../../../src/shared/protocol/chat';
 
 type Level = 'info' | 'warning' | 'error';
 type ToolKind = Extract<StreamEvent, { type: 'toolCall' }>['kind'];
@@ -63,6 +70,8 @@ export interface ChatState {
   header: ChatHeaderInfo;
   /** Model picker (S-20); undefined until the host sent it. */
   models?: ModelsState;
+  /** Files touched by the session (S-23), one chip each. */
+  filesTouched: TouchedFileView[];
 }
 
 export interface ModelsState {
@@ -94,7 +103,8 @@ export type ChatAction =
       canSetDefault: boolean;
     }
   /** The user picked a model; shown at once, the host confirms with `models`. */
-  | { type: 'modelPicked'; model: string };
+  | { type: 'modelPicked'; model: string }
+  | { type: 'filesTouched'; files: TouchedFileView[] };
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -103,6 +113,7 @@ export const initialChatState: ChatState = {
   status: 'idle',
   nextUserId: 1,
   header: {},
+  filesTouched: [],
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -147,6 +158,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case 'modelPicked':
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
+    case 'filesTouched':
+      return { ...state, filesTouched: action.files };
   }
 }
 

@@ -42,7 +42,10 @@ function fakeModel(script: Script): { port: LmPort; requests: LoopMessage[][] } 
 }
 
 const diskApplier: EditApplier = {
-  apply: async (e) => fs.writeFile(e.path, e.after),
+  apply: async (e) => {
+    await fs.writeFile(e.path, e.after);
+    return { saved: true };
+  },
 };
 
 function tools(applier: EditApplier = diskApplier): LoopTool[] {

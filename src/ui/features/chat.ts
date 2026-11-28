@@ -12,6 +12,8 @@
 // S-21: every live panel gets the status module (chat/sessionStatus.ts); a
 // session live in another window opens read-only with a notice.
 // S-22: every live panel gets the permissions module (chat/permissions.ts).
+// S-23: every panel (read-only too) gets the files-touched module
+// (chat/filesTouched.ts): chips that open diffs against pre-edit snapshots.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,6 +40,8 @@ import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext
 import { LastEditorTracker } from '../chat/insertAtCursor';
 import { editClosedSession, historyItems, SessionPersistence } from '../chat/sessionPersistence';
 import { PermissionsModule } from '../chat/permissions';
+import { FilesTouchedModule } from '../chat/filesTouched';
+import { openTouchedFile, snapshotStoreFor } from '../diff/snapshotContentProvider';
 import { SessionStatusModule } from '../chat/sessionStatus';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { InboxNode } from '../tree/nodes/inboxNode';
@@ -85,7 +89,7 @@ function isTestMode(ctx: FeatureContext): boolean {
   return ctx.extension.extensionMode === vscode.ExtensionMode.Test;
 }
 
-function inboxCwd(): string {
+export function inboxCwd(): string {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
 }
 
@@ -156,6 +160,7 @@ async function newSession(s: Services, node?: AgentDeskNode): Promise<ChatContro
       session,
       provider,
       models,
+      cwd: place.cwd,
     });
     for (const n of [notice, choice.notice, ...place.notices]) if (n) controller.notice('info', n);
     return controller;
@@ -214,6 +219,7 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
   }
   let session: AgentSession | undefined;
   let models: ModelInfo[] = [];
+  let cwd: string | undefined;
   if (provider && !parsed.problems.length && !liveElsewhere) {
     try {
       await ctx.catalog.ready();
@@ -223,6 +229,7 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
       // Reopening is never refused: without a repo the session runs in the Inbox folder.
       if (placed && !placed.ok) notices.push(placed.message);
       const place = placed?.ok ? placed.place : inboxPlace(inboxCwd());
+      cwd = place.cwd;
       notices.push(...place.notices);
       models = await listModels(ctx, provider);
       const projectDefault = item && ctx.catalog.project(item.projectSlug)?.project?.defaultModel;
@@ -244,7 +251,7 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
     }
   }
   const writer = new SessionFileWriter(path.dirname(file), deps(ctx), file);
-  const controller = openPanel(s, { doc, writer, session, provider, models });
+  const controller = openPanel(s, { doc, writer, session, provider, models, cwd });
   for (const n of notices) controller.notice('warning', n);
   return controller;
 }
@@ -257,6 +264,8 @@ function openPanel(
     session?: AgentSession;
     provider?: AgentProvider;
     models?: readonly ModelInfo[];
+    /** The session's working folder (files touched are stored relative to it). */
+    cwd?: string;
   },
 ): ChatController {
   const { ctx } = s;
@@ -272,6 +281,17 @@ function openPanel(
   });
   s.controllers.add(controller);
   controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
+  const snapshots = snapshotStoreFor(ctx.extension, ctx.log);
+  controller.register(
+    new FilesTouchedModule({
+      doc,
+      store: snapshots,
+      cwd: o.cwd,
+      view: controller,
+      open: (file, label) => openTouchedFile(snapshots, doc.meta.id, file, label),
+      log: ctx.log,
+    }),
+  );
   if (session) {
     controller.register(modelChoice(ctx, doc, session, o.models ?? [], controller));
     const persistence = new SessionPersistence(

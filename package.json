@@ -158,6 +158,12 @@
         "title": "Pin to Work Item",
         "category": "AgentDesk",
         "icon": "$(pin)"
+      },
+      {
+        "command": "agentdesk.revealFilesTouched",
+        "title": "Reveal Files Touched",
+        "category": "AgentDesk",
+        "icon": "$(diff)"
       }
     ],
     "menus": {
@@ -263,6 +269,11 @@
           "command": "agentdesk.addContextFiles",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "3_context@0"
+        },
+        {
+          "command": "agentdesk.revealFilesTouched",
+          "when": "view == agentdesk.tree && (viewItem == session || viewItem == session.live)",
+          "group": "3_context@1"
         }
       ],
       "explorer/context": [

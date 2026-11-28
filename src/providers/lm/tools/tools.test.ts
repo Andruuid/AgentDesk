@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PathPolicy } from '../../../core/agent/pathPolicy';
 import { PermissionBroker } from '../../../core/agent/permissionBroker';
 import type { LoopTool, ToolContext } from '../toolLoop';
-import { proposeEditTool } from './proposeEdit';
+import { NOT_SAVED_NOTE, proposeEditTool } from './proposeEdit';
 import { readOnlyTools } from './readOnlyTools';
 
 let tmp: string;
@@ -34,7 +34,7 @@ afterEach(async () => {
 
 function setup(): { tools: Map<string, LoopTool>; ctx: ToolContext } {
   const policy = new PathPolicy({ readRoots: [repo, context], writeRoots: [repo] });
-  const list = [...readOnlyTools(policy), proposeEditTool(policy, { apply: async () => {} })];
+  const list = [...readOnlyTools(policy), proposeEditTool(policy, { apply: async () => ({ saved: true }) })];
   const ctx: ToolContext = {
     callId: 'c1',
     signal: new AbortController().signal,
@@ -88,5 +88,27 @@ describe('propose_edit input checks', () => {
     expect((await edit.run({ path: 'src/a.ts', content: 'x', search: 'a', replace: 'b' }, ctx)).output).toContain(
       'invalid input',
     );
+  });
+});
+
+describe('propose_edit with unsaved changes (S-23 fix)', () => {
+  it('reports an edit applied to a dirty editor as not saved, and a clean one as applied', async () => {
+    const approve = { request: async () => 'allow' } as unknown as PermissionBroker;
+    const ctx: ToolContext = {
+      callId: 'c1',
+      signal: new AbortController().signal,
+      permissions: approve,
+      emit: () => {},
+    };
+    const policy = new PathPolicy({ readRoots: [repo], writeRoots: [repo] });
+    const dirty = '1\n';
+    const run = (saved: boolean) =>
+      proposeEditTool(policy, { read: async () => dirty, apply: async () => ({ saved }) }).run(
+        { path: 'src/a.ts', content: '2\n' },
+        ctx,
+      );
+    const unsaved = await run(false);
+    expect(unsaved).toEqual({ ok: true, output: `applied: edited src/a.ts (+1 −1 lines)${NOT_SAVED_NOTE}` });
+    expect((await run(true)).output).toBe('applied: edited src/a.ts (+1 −1 lines).');
   });
 });

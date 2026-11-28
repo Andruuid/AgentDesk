@@ -332,3 +332,49 @@ button.secondary:hover {
 .diff-file {
   color: var(--vscode-descriptionForeground);
 }
+
+/* Files-touched chips (S-23), between the messages and the input. */
+.files-touched {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--vscode-panel-border);
+  max-height: 6em;
+  overflow-y: auto;
+}
+
+.files-touched-label {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.files-touched ul {
+  display: contents;
+  list-style: none;
+}
+
+.files-touched li {
+  display: inline-flex;
+}
+
+.file-chip {
+  align-self: center;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 0.9em;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+}
+
+.file-chip:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+
+.file-chip-new {
+  margin-left: 4px;
+  font-size: 0.85em;
+  opacity: 0.8;
+}

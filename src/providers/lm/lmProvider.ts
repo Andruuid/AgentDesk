@@ -6,7 +6,8 @@
 // S-22: sessions get the agent tools (read_file, list_files, search_text,
 // propose_edit) limited to cwd + extraReadDirs; `request` sends them with
 // `sendRequest` and maps tool-call / tool-result parts; approved edits are
-// applied with `workspace.applyEdit` (undoable) and saved.
+// applied with `workspace.applyEdit` (undoable) and saved; S-23: a file
+// open with unsaved changes gets the edit but is not saved (proposeEdit.ts).
 
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -74,7 +75,11 @@ function withTools(opts: StartSessionOptions): string {
   return opts.systemContext.trim() ? `${opts.systemContext}\n\n${preamble}` : preamble;
 }
 
-/** Applies an approved edit through a WorkspaceEdit (undoable) and saves it, so the next read sees it. */
+/**
+ * Applies an approved edit through a WorkspaceEdit (undoable) and saves it,
+ * so the next read sees it. A document that was dirty before the edit is not
+ * saved (its unsaved changes are the user's); reads use the editor text.
+ */
 const workspaceApplier: EditApplier = {
   async read(p) {
     const key = pathKey(p);
@@ -87,12 +92,15 @@ const workspaceApplier: EditApplier = {
     if (e.op === 'create') {
       edit.createFile(uri, { overwrite: false, contents: new TextEncoder().encode(e.after) });
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`VS Code did not create ${e.path}.`);
-      return;
+      return { saved: true };
     }
     const doc = await vscode.workspace.openTextDocument(uri);
+    const wasDirty = doc.isDirty;
     edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), e.after);
     if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`VS Code did not apply the edit to ${e.path}.`);
+    if (wasDirty) return { saved: false };
     if (!(await doc.save())) throw new Error(`The edit to ${e.path} was applied but could not be saved.`);
+    return { saved: true };
   },
 };
 
