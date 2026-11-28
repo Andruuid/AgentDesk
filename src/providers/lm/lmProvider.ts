@@ -1,12 +1,13 @@
 // Copilot chat through vscode.lm (S-18): the first real provider. The
 // session logic is in lmSession.ts (vscode-free); this file adapts it to
 // vscode.lm.selectChatModels / sendRequest. Stop cancels the request's
-// CancellationToken.
+// CancellationToken. S-19: resume takes the saved turns (vscode.lm keeps
+// no session of its own), and `ask` answers one-shot requests (auto-titles).
 
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { AgentProvider, AgentSession, StartSessionOptions } from '../types';
-import { type ChatTurn, type LmMessageFactory, toLmMessages } from './lmMessages';
+import type { AgentProvider, AgentSession, AskOptions, StartSessionOptions } from '../types';
+import { type ChatTurn, type LmMessageFactory, NO_MODEL_MESSAGE, toLmMessages } from './lmMessages';
 import { type LmModelPort, type LmPort, LmSession } from './lmSession';
 
 const VENDOR = 'copilot';
@@ -35,8 +36,16 @@ export class LmProvider implements AgentProvider {
   }
 
   async resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession> {
-    // S-19 hands the saved turns over; vscode.lm itself keeps no session.
-    return new LmSession(sessionId, this.port, opts.systemContext, opts.model);
+    // vscode.lm keeps no session: the saved turns are resent with every request.
+    return new LmSession(sessionId, this.port, opts.systemContext, opts.model, opts.history ?? []);
+  }
+
+  async ask(prompt: string, opts: AskOptions = {}): Promise<string> {
+    const model = await selectModel(opts.model);
+    if (!model) throw new Error(NO_MODEL_MESSAGE);
+    let out = '';
+    for await (const chunk of model.stream('', [], prompt, opts.signal ?? new AbortController().signal)) out += chunk;
+    return out;
   }
 }
 
@@ -49,6 +58,8 @@ async function selectModel(preferred?: string): Promise<LmModelPort | undefined>
 function adapt(model: vscode.LanguageModelChat): LmModelPort {
   return {
     id: model.id,
+    maxInputTokens: model.maxInputTokens > 0 ? model.maxInputTokens : undefined,
+    countTokens: async (text: string) => model.countTokens(text),
     stream: (systemContext: string, history: readonly ChatTurn[], prompt: string, signal: AbortSignal) =>
       streamText(model, toLmMessages(factory, systemContext, history, prompt), signal),
   };

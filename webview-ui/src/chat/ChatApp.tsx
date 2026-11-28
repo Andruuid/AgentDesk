@@ -34,7 +34,7 @@ export function ChatApp({ post }: ChatAppProps) {
   const send = (e?: FormEvent): void => {
     e?.preventDefault();
     const text = draft;
-    if (!text.trim() || state.busy) return;
+    if (!text.trim() || state.busy || state.readOnly) return;
     dispatch({ type: 'userSent', text });
     post({ type: 'send', text });
     setDraft('');
@@ -48,12 +48,13 @@ export function ChatApp({ post }: ChatAppProps) {
     <PostContext.Provider value={post}>
       <div className="chat">
         <header className="chat-header">
-          <span className="chat-title">New session</span>
+          <span className="chat-title">{state.title ?? 'New session'}</span>
           {state.providerLabel && <span className="chat-provider">{state.providerLabel}</span>}
           {state.status === 'error' && <span className="chat-status chat-status-error">Error</span>}
+          {state.readOnly && <span className="chat-status">Read-only</span>}
         </header>
         <main className="chat-messages" aria-live="polite">
-          {state.messages.length === 0 && <p className="chat-empty">Send a message to start.</p>}
+          {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (
             <Message key={m.id} message={m} />
           ))}
@@ -64,7 +65,10 @@ export function ChatApp({ post }: ChatAppProps) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Message (Enter to send, Shift+Enter for a new line)"
+            placeholder={
+              state.readOnly ? 'This session is read-only.' : 'Message (Enter to send, Shift+Enter for a new line)'
+            }
+            disabled={state.readOnly}
             rows={3}
             aria-label="Message"
           />
@@ -73,7 +77,7 @@ export function ChatApp({ post }: ChatAppProps) {
               Stop
             </button>
           ) : (
-            <button type="submit" disabled={!draft.trim()}>
+            <button type="submit" disabled={!draft.trim() || state.readOnly}>
               Send
             </button>
           )}

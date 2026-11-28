@@ -1,0 +1,155 @@
+// Chat controller (S-19): the thin dispatcher between one chat panel and
+// one AgentSession. It forwards the webview's ready / send / abort to the
+// session and the session's events to the webview (through the 50 ms
+// StreamBatcher) and to the registered modules.
+//
+// Conflict rule: concerns live in their own modules under src/ui/chat/ and
+// register here with `register(module)`: persistence (sessionPersistence.ts,
+// S-19); later status (S-21), tools and permissions (S-22), files touched
+// (S-23), mentions (S-25), handoff (S-26), provider event mapping (S-35+).
+
+import type * as vscode from 'vscode';
+import { StreamBatcher } from '../../core/chat/streamBatcher';
+import type { AgentEvent, AgentSession } from '../../providers/types';
+import { type HistoryItem, type HostToWebview, isStreamEvent } from '../../shared/protocol/chat';
+import type { ChatPanel, SessionMessage } from '../webviews/chatPanel';
+
+/** A concern plugged into the controller. Every hook is optional. */
+export interface ChatModule {
+  /** The user sent `text`; called before it goes to the session. */
+  onUserMessage?(text: string): void;
+  /** Every session event, in order. */
+  onEvent?(e: AgentEvent): void;
+  dispose?(): void;
+}
+
+/** What the webview shows when it (re)loads. */
+export interface ChatSnapshot {
+  title: string;
+  history: HistoryItem[];
+}
+
+export interface ChatControllerOptions {
+  panel: ChatPanel;
+  /** Undefined for a read-only session (broken file, provider unavailable). */
+  session: AgentSession | undefined;
+  sessionId: string;
+  providerLabel: string;
+  log: vscode.LogOutputChannel;
+  /** Called on every webview `ready` (first load and reloads after the panel was hidden). */
+  snapshot(): ChatSnapshot;
+}
+
+export class ChatController {
+  private readonly modules: ChatModule[] = [];
+  private readonly batcher: StreamBatcher;
+  private readonly disposables: { dispose(): void }[] = [];
+  /** Posts made before the webview's first `ready`. */
+  private pending: HostToWebview[] | undefined = [];
+  private disposed = false;
+
+  constructor(private readonly o: ChatControllerOptions) {
+    this.batcher = new StreamBatcher((events) => o.panel.post({ type: 'stream', events }));
+    this.disposables.push(
+      o.panel.onMessage((m) => this.handle(m)),
+      o.panel.onDidDispose(() => this.dispose()),
+    );
+    if (o.session) {
+      const session = o.session;
+      this.disposables.push(session.events((e) => this.dispatch(e)));
+    }
+  }
+
+  get sessionId(): string {
+    return this.o.sessionId;
+  }
+
+  get readOnly(): boolean {
+    return !this.o.session;
+  }
+
+  get onDidDispose(): vscode.Event<void> {
+    return this.o.panel.onDidDispose;
+  }
+
+  register(module: ChatModule): void {
+    this.modules.push(module);
+  }
+
+  /** A line in the chat that is not part of the transcript (e.g. "not saved"). */
+  notice(level: 'info' | 'warning' | 'error', text: string): void {
+    this.post({ type: 'notice', level, text });
+  }
+
+  setTitle(title: string): void {
+    this.o.panel.setTitle(title);
+    this.post({ type: 'title', title });
+  }
+
+  reveal(): void {
+    this.o.panel.reveal();
+  }
+
+  private post(msg: HostToWebview): void {
+    if (this.pending) this.pending.push(msg);
+    else this.o.panel.post(msg);
+  }
+
+  private handle(msg: SessionMessage): void {
+    switch (msg.type) {
+      case 'ready': {
+        const snap = this.o.snapshot();
+        this.o.panel.post({
+          type: 'init',
+          sessionId: this.o.sessionId,
+          providerLabel: this.o.providerLabel,
+          title: snap.title,
+          history: snap.history,
+          readOnly: this.readOnly,
+        });
+        const queued = this.pending ?? [];
+        this.pending = undefined;
+        for (const m of queued) this.o.panel.post(m);
+        return;
+      }
+      case 'send': {
+        const session = this.o.session;
+        if (!session) return this.notice('info', 'This session is read-only.');
+        for (const m of this.modules) this.safe(() => m.onUserMessage?.(msg.text));
+        session.send(msg.text).catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          this.o.log.error(`Chat ${this.o.sessionId}: send failed: ${message}`, err);
+          this.dispatch({ type: 'error', code: 'unknown', message, retryable: true });
+        });
+        return;
+      }
+      case 'abort':
+        void this.o.session?.abort();
+        return;
+    }
+  }
+
+  private dispatch(e: AgentEvent): void {
+    if (isStreamEvent(e)) this.batcher.push(e);
+    if (e.type === 'error') this.o.log.error(`Chat ${this.o.sessionId}: ${e.code}: ${e.message}`);
+    for (const m of this.modules) this.safe(() => m.onEvent?.(e));
+  }
+
+  private safe(fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.o.log.error(`Chat ${this.o.sessionId}: a chat module failed`, err);
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.batcher.dispose();
+    for (const d of this.disposables.splice(0)) d.dispose();
+    for (const m of this.modules.splice(0)) this.safe(() => m.dispose?.());
+    void this.o.session?.dispose();
+    this.o.panel.dispose();
+  }
+}

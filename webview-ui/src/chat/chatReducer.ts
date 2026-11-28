@@ -1,19 +1,26 @@
 // Chat webview state (useReducer). Deltas append to their message; the final
 // `message` event replaces the streamed text with the authoritative one.
+// S-19: `init` may carry the saved turns of a reopened session, a title and
+// read-only mode.
 
-import type { StreamEvent } from '../../../src/shared/protocol/chat';
+import type { HistoryItem, StreamEvent } from '../../../src/shared/protocol/chat';
+
+type Level = 'info' | 'warning' | 'error';
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'notice';
   text: string;
   streaming?: boolean;
-  level?: 'info' | 'error';
+  level?: Level;
 }
 
 export interface ChatState {
   sessionId?: string;
   providerLabel?: string;
+  title?: string;
+  /** No input (broken file, provider unavailable). */
+  readOnly: boolean;
   messages: ChatMessage[];
   busy: boolean;
   /** Mirrors the session: `error` after a failed turn, until the next one starts (S-18). */
@@ -22,17 +29,50 @@ export interface ChatState {
 }
 
 export type ChatAction =
-  | { type: 'init'; sessionId: string; providerLabel: string }
+  | {
+      type: 'init';
+      sessionId: string;
+      providerLabel: string;
+      title?: string;
+      history?: HistoryItem[];
+      readOnly?: boolean;
+    }
+  | { type: 'title'; title: string }
   | { type: 'userSent'; text: string }
   | { type: 'stream'; events: StreamEvent[] }
-  | { type: 'notice'; level: 'info' | 'error'; text: string };
+  | { type: 'notice'; level: Level; text: string };
 
-export const initialChatState: ChatState = { messages: [], busy: false, status: 'idle', nextUserId: 1 };
+export const initialChatState: ChatState = {
+  messages: [],
+  busy: false,
+  readOnly: false,
+  status: 'idle',
+  nextUserId: 1,
+};
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
-    case 'init':
-      return { ...state, sessionId: action.sessionId, providerLabel: action.providerLabel };
+    case 'init': {
+      // A re-sent init (the webview was reloaded) replaces the shown history.
+      const messages = action.history
+        ? action.history.map((h, i): ChatMessage => ({
+            id: `history:${i}`,
+            role: h.role,
+            text: h.text,
+            ...(h.level ? { level: h.level } : {}),
+          }))
+        : state.messages;
+      return {
+        ...state,
+        sessionId: action.sessionId,
+        providerLabel: action.providerLabel,
+        title: action.title ?? state.title,
+        readOnly: action.readOnly ?? false,
+        messages,
+      };
+    }
+    case 'title':
+      return { ...state, title: action.title };
     case 'userSent':
       return {
         ...state,
@@ -76,9 +116,11 @@ function applyEvent(state: ChatState, e: StreamEvent): ChatState {
       const messages = state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
       return { ...state, busy: false, status: 'error', messages: [...messages, notice(state, e.message, 'error')] };
     }
+    case 'notice':
+      return { ...state, messages: [...state.messages, notice(state, e.text, e.level)] };
   }
 }
 
-function notice(state: ChatState, text: string, level: 'info' | 'error'): ChatMessage {
+function notice(state: ChatState, text: string, level: Level): ChatMessage {
   return { id: `notice:${state.messages.length}`, role: 'notice', text, level };
 }

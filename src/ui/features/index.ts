@@ -11,11 +11,13 @@ import { Catalog } from '../../core/vault/catalog';
 import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
+import { OpenSessions } from '../chat/openSessions';
 import { AgentDeskTree } from '../tree/agentDeskTree';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { itemsFeature } from './items';
 import { projectsFeature } from './projects';
+import { sessionsFeature } from './sessions';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
 import { vaultWatcherFeature } from './vaultWatcher';
@@ -51,6 +53,8 @@ export interface FeatureContext {
    * refreshes on every `catalog.onDidChange`.
    */
   readonly catalog: Catalog;
+  /** Chat sessions open in a panel in this window (S-19). */
+  readonly openSessions: OpenSessions;
 }
 
 export interface Feature {
@@ -67,6 +71,7 @@ const FEATURES: readonly Feature[] = [
   chatFeature,
   itemsFeature,
   vaultFolderFeature,
+  sessionsFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
@@ -114,6 +119,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
       tree.refresh();
     },
     catalog,
+    openSessions: new OpenSessions(),
   };
 
   for (const feature of FEATURES) {

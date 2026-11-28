@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { AgentEvent } from '../../providers/types';
 
 const MAX_PROMPT = 200_000;
+const noticeLevel = z.enum(['info', 'warning', 'error']);
 const MAX_CODE = 2_000_000;
 
 // ---- webview → extension ----------------------------------------------------
@@ -46,6 +47,8 @@ export const streamEventSchema = z.discriminatedUnion('type', [
     message: z.string(),
     retryable: z.boolean(),
   }),
+  /** A transcript notice from the provider, e.g. older turns left out (S-19). */
+  z.strictObject({ type: z.literal('notice'), level: noticeLevel, text: z.string(), code: z.string().optional() }),
 ]);
 export type StreamEvent = z.infer<typeof streamEventSchema>;
 export type StreamEventType = StreamEvent['type'];
@@ -55,14 +58,35 @@ export const STREAM_EVENT_TYPES: ReadonlySet<string> = new Set<StreamEventType>(
   'message',
   'done',
   'error',
+  'notice',
 ]);
 
+/** One saved turn shown when a session opens (S-19). */
+export const historyItemSchema = z.strictObject({
+  role: z.enum(['user', 'assistant', 'notice']),
+  text: z.string(),
+  level: noticeLevel.optional(),
+});
+export type HistoryItem = z.infer<typeof historyItemSchema>;
+
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('init'), sessionId: z.string(), providerLabel: z.string() }),
+  z.strictObject({
+    type: z.literal('init'),
+    sessionId: z.string(),
+    providerLabel: z.string(),
+    /** Session title for the header (S-19). */
+    title: z.string().optional(),
+    /** Saved turns of a reopened session, oldest first (S-19). */
+    history: z.array(historyItemSchema).optional(),
+    /** No input: the file is broken or no provider can resume it (S-19). */
+    readOnly: z.boolean().optional(),
+  }),
+  /** The session got a new title (auto-title or rename, S-19). */
+  z.strictObject({ type: z.literal('title'), title: z.string() }),
   /** One batch of stream events, at most every 50 ms while text streams. */
   z.strictObject({ type: z.literal('stream'), events: z.array(streamEventSchema) }),
   /** A line shown in the chat, e.g. "No editor is open" or a provider fallback (S-18). */
-  z.strictObject({ type: z.literal('notice'), level: z.enum(['info', 'error']), text: z.string() }),
+  z.strictObject({ type: z.literal('notice'), level: noticeLevel, text: z.string() }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 

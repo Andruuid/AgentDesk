@@ -1,14 +1,27 @@
 // One chat session on a vscode.lm model (S-18), written against a small
 // port so it runs in Node tests. lmProvider.ts implements the port with
 // vscode.lm. The session keeps earlier turns in memory and sends them with
-// every request (S-19 adds persistence).
+// every request. S-19: a resumed session starts with the saved turns, and a
+// history over the model's input limit drops its oldest turns with a notice.
 
 import { Emitter } from '../emitter';
 import type { AgentEvent, AgentSession, PermissionDecision, SessionStatus } from '../types';
-import { type ChatTurn, type MappedLmError, NO_MODEL_MESSAGE, mapLmError } from './lmMessages';
+import {
+  type ChatTurn,
+  INPUT_BUDGET_SHARE,
+  type MappedLmError,
+  NO_MODEL_MESSAGE,
+  estimateTokens,
+  firstKeptTurn,
+  mapLmError,
+} from './lmMessages';
 
 export interface LmModelPort {
   readonly id: string;
+  /** `LanguageModelChat.maxInputTokens`; undefined = no limit known. */
+  readonly maxInputTokens?: number;
+  /** `LanguageModelChat.countTokens`; the char estimate is used without it or when it throws. */
+  countTokens?(text: string): Promise<number>;
   /**
    * Sends one request and yields text chunks. The signal aborts it (the
    * vscode adapter cancels its CancellationToken). May throw before or
@@ -30,18 +43,26 @@ export interface LmPort {
 export class LmSession implements AgentSession {
   private readonly emitter = new Emitter<AgentEvent>();
   readonly events = this.emitter.event;
-  private readonly history: ChatTurn[] = [];
+  private readonly history: ChatTurn[];
+  private readonly resumed: boolean;
   private turn = 0;
   private controller: AbortController | undefined;
   private model: LmModelPort | undefined;
   private _status: SessionStatus = 'idle';
+  /** Turns left out of the last request (a notice is shown when it changes). */
+  private dropped = 0;
 
   constructor(
     readonly sessionId: string,
     private readonly port: LmPort,
     private readonly systemContext: string,
     private readonly preferredModel?: string,
-  ) {}
+    /** Saved turns of a resumed session, oldest first. */
+    history: readonly ChatTurn[] = [],
+  ) {
+    this.history = history.map((t) => ({ ...t }));
+    this.resumed = history.length > 0;
+  }
 
   get status(): SessionStatus {
     return this._status;
@@ -66,9 +87,11 @@ export class LmSession implements AgentSession {
       if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
       if (!this.model) return this.fail({ code: 'modelNotFound', message: NO_MODEL_MESSAGE, retryable: true });
       if (this.turn === 1)
-        this.emitter.fire({ type: 'session', sessionId: this.sessionId, model: this.model.id, resumed: false });
+        this.emitter.fire({ type: 'session', sessionId: this.sessionId, model: this.model.id, resumed: this.resumed });
 
-      for await (const chunk of this.model.stream(this.systemContext, this.history, prompt, controller.signal)) {
+      const history = await this.fitHistory(this.model, prompt);
+      if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
+      for await (const chunk of this.model.stream(this.systemContext, history, prompt, controller.signal)) {
         if (controller.signal.aborted) break;
         if (!chunk) continue;
         text += chunk;
@@ -89,6 +112,47 @@ export class LmSession implements AgentSession {
     } finally {
       this.controller = undefined;
     }
+  }
+
+  /**
+   * The history that fits the model's input limit, oldest turns dropped
+   * first. Cheap path: a char estimate; the model's own countTokens only
+   * runs once the estimate is past half the budget.
+   */
+  private async fitHistory(model: LmModelPort, prompt: string): Promise<readonly ChatTurn[]> {
+    const limit = model.maxInputTokens;
+    if (!limit || this.history.length === 0) return this.history;
+    let budget = Math.floor(limit * INPUT_BUDGET_SHARE) - estimateTokens(this.systemContext) - estimateTokens(prompt);
+    let sizes = this.history.map((t) => estimateTokens(t.text));
+    if (sizes.reduce((a, b) => a + b, 0) > budget / 2 && model.countTokens) {
+      const count = async (s: string): Promise<number> => {
+        try {
+          return await model.countTokens!(s);
+        } catch {
+          return estimateTokens(s);
+        }
+      };
+      const [system, own, ...each] = await Promise.all([
+        count(this.systemContext),
+        count(prompt),
+        ...this.history.map((t) => count(t.text)),
+      ]);
+      budget = Math.floor(limit * INPUT_BUDGET_SHARE) - system! - own!;
+      sizes = each;
+    }
+    const start = firstKeptTurn(this.history, sizes, budget);
+    if (start !== this.dropped) {
+      this.dropped = start;
+      if (start > 0) {
+        this.emitter.fire({
+          type: 'notice',
+          level: 'warning',
+          code: 'historyTrimmed',
+          text: `The conversation is longer than ${model.id} accepts (about ${limit.toLocaleString('en-US')} tokens): the oldest ${start} of ${this.history.length} earlier messages were left out of this request.`,
+        });
+      }
+    }
+    return start > 0 ? this.history.slice(start) : this.history;
   }
 
   /** Stop keeps the partial text, in the transcript and in the history. */

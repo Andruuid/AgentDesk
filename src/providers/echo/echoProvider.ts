@@ -31,6 +31,7 @@ export class EchoProvider implements AgentProvider {
     return new EchoSession(randomUUID(), this.options.delayMs ?? 30);
   }
 
+  /** Echo needs no history: it only repeats the prompt. */
   async resumeSession(sessionId: string, _opts: StartSessionOptions): Promise<AgentSession> {
     return new EchoSession(sessionId, this.options.delayMs ?? 30);
   }

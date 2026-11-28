@@ -93,6 +93,24 @@ describe('Catalog', () => {
     expect(planChanges(root, [{ path: root, kind: 'created' }])).toBe('full');
   });
 
+  it('plans session folders and files (S-19)', () => {
+    const item = path.join(root, 'projects', 'shop', 'items', 'X-1');
+    const plan = planChanges(root, [
+      { path: path.join(item, 'sessions', '2026-11-28-0915-a.md'), kind: 'changed' },
+      { path: path.join(item, 'sessions'), kind: 'created' },
+      { path: path.join(root, 'inbox', 'sessions', 'b.md'), kind: 'created' },
+      { path: path.join(root, 'inbox', 'sessions', '.b.md.agentdesk-tmp-1'), kind: 'created' },
+      { path: path.join(item, 'sessions', 'notes.txt'), kind: 'created' },
+    ]);
+    if (typeof plan === 'string') throw new Error(plan);
+    expect([...plan.sessionDirs]).toEqual([{ dir: path.join(item, 'sessions'), itemId: 'shop/X-1' }]);
+    expect([...plan.sessionFiles].map((f) => [f.file, f.itemId])).toEqual([
+      [path.join(item, 'sessions', '2026-11-28-0915-a.md'), 'shop/X-1'],
+      [path.join(root, 'inbox', 'sessions', 'b.md'), undefined],
+    ]);
+    expect(plan.items.size).toBe(0);
+  });
+
   it('a temp file batch never adds a project', async () => {
     await catalog.load(root);
     events = [];
