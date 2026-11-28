@@ -4,10 +4,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { PathPolicy } from '../../core/agent/pathPolicy';
 import type { AgentEvent, StartSessionOptions } from '../types';
-import { ClaudeCodeProvider, decideClaudeTool, type ClaudeSdk } from './claudeProvider';
-import { PathPolicy as Policy } from '../../core/agent/pathPolicy';
+import { ClaudeCodeProvider, type ClaudeSdk } from './claudeProvider';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentdesk-s37-')));
 const cwd = path.join(root, 'repo');
@@ -249,27 +247,5 @@ describe('ClaudeCodeProvider', () => {
     const models = await provider(sdk).p.listModels();
     expect(models.map((m) => m.id)).toEqual(['default', 'sonnet', 'opus', 'haiku', 'claude-fable-5-2[1m]']);
     expect(queries).toHaveLength(0);
-  });
-});
-
-describe('decideClaudeTool (S-37: reads only)', () => {
-  const policy: PathPolicy = new Policy({ readRoots: [cwd, context], writeRoots: [cwd] });
-
-  it('allows reads in the session folder and the context folders', async () => {
-    expect(await decideClaudeTool('Read', { file_path: path.join(context, 'ticket.md') }, policy)).toMatchObject({
-      behavior: 'allow',
-    });
-    expect(await decideClaudeTool('Grep', { pattern: 'x', path: cwd }, policy)).toMatchObject({ behavior: 'allow' });
-  });
-
-  it('denies reads elsewhere, every write, shell command and web request', async () => {
-    expect(await decideClaudeTool('Read', { file_path: path.join(root, 'secret.txt') }, policy)).toMatchObject({
-      behavior: 'deny',
-    });
-    for (const tool of ['Edit', 'Write', 'Bash', 'PowerShell', 'WebFetch', 'mcp__x__y']) {
-      const r = await decideClaudeTool(tool, { file_path: path.join(cwd, 'a.ts'), command: 'rm -rf .' }, policy);
-      expect(r).toMatchObject({ behavior: 'deny' });
-      expect(r.behavior === 'deny' && r.message).toMatch(/does not allow/);
-    }
   });
 });

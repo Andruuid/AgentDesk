@@ -171,7 +171,7 @@ describe('ClaudeEventMapper', () => {
     ]);
   });
 
-  it('drops subagent messages, tool results and messages outside a turn; shows tool use as status', () => {
+  it('drops subagent messages and messages outside a turn; shows tool use as status', () => {
     const m = new ClaudeEventMapper(SID, false);
     expect(m.map(assistant('msg_6', [{ type: 'text', text: 'late' }]))).toEqual([]);
     m.beginTurn();
@@ -181,9 +181,118 @@ describe('ClaudeEventMapper', () => {
     expect(
       m.map(ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'Read' } })),
     ).toEqual([{ type: 'status', text: 'Claude is using Read…' }]);
-    expect(m.map({ ...base, type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } })).toEqual(
-      [],
-    );
+    expect(
+      m.map({
+        ...base,
+        type: 'user',
+        parent_tool_use_id: 'toolu_1',
+        message: { content: [{ type: 'tool_result', tool_use_id: 't' }] },
+      }),
+    ).toEqual([]);
+  });
+
+  const DRAFT = 'status: draft\n';
+  const REVIEWED = 'status: reviewed\n';
+  const toolUse = (id: string, name: string, input: Record<string, unknown>) =>
+    assistant(`msg_${id}`, [{ type: 'tool_use', id, name, input }]);
+  const toolResult = (id: string, content: unknown, extra: Record<string, unknown> = {}, isError = false) => ({
+    ...base,
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+    ...extra,
+  });
+
+  it('S-38: tool_use / tool_result blocks become toolCall / toolResult (shell by kind, full output)', () => {
+    const m = new ClaudeEventMapper(SID, false);
+    m.beginTurn();
+    expect(m.map(toolUse('t1', 'PowerShell', { command: 'git status --short', description: 'Show status' }))).toEqual([
+      {
+        type: 'toolCall',
+        callId: 't1',
+        tool: 'PowerShell',
+        kind: 'shell',
+        title: 'Show status',
+        input: { command: 'git status --short', description: 'Show status' },
+      },
+    ]);
+    expect(
+      m.map(
+        toolResult('t1', [{ type: 'text', text: ' M notes.txt' }], {
+          tool_use_result: { stdout: ' M notes.txt', stderr: '', interrupted: false },
+        }),
+      ),
+    ).toEqual([{ type: 'toolResult', callId: 't1', ok: true, output: ' M notes.txt' }]);
+    expect(m.map(toolUse('t2', 'Read', { file_path: String.raw`C:\r\a.ts` }))).toMatchObject([
+      { type: 'toolCall', kind: 'read', title: String.raw`Read C:\r\a.ts` },
+    ]);
+    expect(m.map(toolResult('t2', 'File does not exist.', {}, true))).toEqual([
+      { type: 'toolResult', callId: 't2', ok: false, output: 'File does not exist.', error: 'File does not exist.' },
+    ]);
+  });
+
+  it('S-38: an approved Edit is applied with its pre-edit snapshot; an unprompted one carries the tool patch (git HEAD baseline)', () => {
+    const file = String.raw`C:\r\notes.txt`;
+    const m = new ClaudeEventMapper(SID, false);
+    m.beginTurn();
+    const input = { file_path: file, old_string: 'draft', new_string: 'reviewed' };
+    m.map(toolUse('e1', 'Edit', input));
+    m.noteProposed('e1', { path: file, before: DRAFT, after: REVIEWED });
+    const structured = {
+      filePath: file,
+      originalFile: DRAFT,
+      structuredPatch: [
+        { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-status: draft', '+status: reviewed'] },
+      ],
+    };
+    expect(m.map(toolResult('e1', 'updated', { tool_use_result: structured }))).toEqual([
+      { type: 'toolResult', callId: 'e1', ok: true, output: 'updated' },
+      {
+        type: 'fileEdit',
+        callId: 'e1',
+        path: file,
+        op: 'edit',
+        phase: 'applied',
+        before: DRAFT,
+        after: REVIEWED,
+      },
+    ]);
+    // No callback ran (no snapshot): no before-content, the tool's patch as diff.
+    m.map(toolUse('e2', 'Edit', input));
+    expect(m.map(toolResult('e2', 'updated', { tool_use_result: structured }))[1]).toEqual({
+      type: 'fileEdit',
+      callId: 'e2',
+      path: file,
+      op: 'edit',
+      phase: 'applied',
+      diff: [
+        '--- a/C:/r/notes.txt',
+        '+++ b/C:/r/notes.txt',
+        '@@ -1,1 +1,1 @@',
+        '-status: draft',
+        '+status: reviewed',
+        '',
+      ].join('\n'),
+    });
+  });
+
+  it('S-38: Write of a new file is a create with its content; failed or staged edits report no file edit', () => {
+    const file = '/r/new.md';
+    const m = new ClaudeEventMapper(SID, false);
+    m.beginTurn();
+    m.map(toolUse('w1', 'Write', { file_path: file, content: 'hi' }));
+    expect(
+      m.map(
+        toolResult('w1', 'created', {
+          tool_use_result: { type: 'create', filePath: file, content: 'hi', structuredPatch: [], originalFile: null },
+        }),
+      )[1],
+    ).toEqual({ type: 'fileEdit', callId: 'w1', path: file, op: 'create', phase: 'applied', after: 'hi' });
+    m.map(toolUse('w2', 'Write', { file_path: file, content: 'x' }));
+    expect(m.map(toolResult('w2', 'denied', {}, true))).toHaveLength(1);
+    m.map(toolUse('w3', 'Write', { file_path: file, content: 'x' }));
+    expect(
+      m.map(toolResult('w3', 'held', { tool_use_result: { type: 'update', filePath: file, staged: true } })),
+    ).toHaveLength(1);
   });
 
   it('maps the SDK error codes', () => {

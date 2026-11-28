@@ -370,6 +370,15 @@ function openPanel(
     snapshot: () => ({ title: doc.meta.title, history: historyItems(doc.turns) }),
   });
   s.controllers.add(controller);
+  if (session) {
+    // S-38: Claude may replace its session during the first turn (unknown on resume); the next save stores the new id.
+    controller.register({
+      onEvent: () => {
+        const id = session.providerSessionId;
+        if (id && doc.meta.providerSessionId !== id) doc.meta.providerSessionId = id;
+      },
+    });
+  }
   controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
   const snapshots = snapshotStoreFor(ctx.extension, ctx.log);
   const filesTouched = new FilesTouchedModule({

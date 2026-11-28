@@ -6,8 +6,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { runGit } from '../../core/git/gitExec';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
-import type { AgentEvent } from '../../providers/types';
+import type { AgentEvent, AgentSession } from '../../providers/types';
 import type { HostToWebview } from '../../shared/protocol/chat';
+import { ClaudeCodeProvider } from '../../providers/claude/claudeProvider';
+import { OK_CLI, scriptedSdk, sdkMsg, type Script } from '../../providers/claude/fakeClaudeSdk.testkit';
 import { VaultSafetyModule } from './vaultSafety';
 
 const ticket = Array.from(
@@ -58,14 +60,14 @@ async function until(cond: () => boolean): Promise<void> {
   while (!cond()) await new Promise((r) => setImmediate(r));
 }
 
-function setup(cwd: string | undefined = repo) {
+function setup(cwd: string | undefined = repo, session?: Pick<AgentSession, 'permissions'>) {
   const events: AgentEvent[] = [];
   const broker = new PermissionBroker({ emit: (e) => events.push(e), idPrefix: 's1' });
   const posts: HostToWebview[] = [];
   const recorded: { file: string; created: boolean; source: string; before: unknown }[] = [];
   const trashed: string[] = [];
   const m = new VaultSafetyModule({
-    session: { permissions: broker },
+    session: session ?? { permissions: broker },
     cwd,
     vaultRoot: () => vault,
     contextDirs: () => [ctxDir],
@@ -199,5 +201,41 @@ describe('VaultSafetyModule', () => {
     s2.m.onEvent({ type: 'done', reason: 'completed' });
     await s2.m.checked;
     expect(s2.recorded).toEqual([]);
+  });
+  it('S-38: in a Claude Code session a shell command naming the vault is flagged, and the copy it made gets the notice at turn end', async () => {
+    const source = path.join(ctxDir, 'ticket.md');
+    const script: Script = async function* (_prompt, q) {
+      yield sdkMsg.init(q);
+      const input = { command: `Copy-Item ${source} docs/` };
+      yield sdkMsg.toolUse(q, 'b1', 'PowerShell', input);
+      const r = await q.canUseTool('PowerShell', input, 'b1');
+      if (r.behavior === 'allow') await fs.writeFile(path.join(repo, 'docs', 'ticket.md'), ticket);
+      yield sdkMsg.toolResult(q, 'b1', '', r.behavior !== 'allow');
+      yield sdkMsg.text(q, 'm1', 'Copied.');
+      yield sdkMsg.result(q);
+    };
+    const provider = new ClaudeCodeProvider({
+      load: async () => scriptedSdk(script).sdk,
+      check: async () => OK_CLI as never,
+    });
+    const session = await provider.startSession({ cwd: repo, extraReadDirs: [ctxDir], systemContext: '' });
+    const { m, posts, recorded } = setup(repo, session);
+    const flags: (string | undefined)[] = [];
+    session.events((e) => {
+      m.onEvent(e);
+      if (e.type === 'permission') {
+        flags.push(e.flag);
+        session.respond(e.requestId, 'allowAlways');
+      }
+    });
+    await m.beforeSend();
+    await session.send('copy the ticket');
+    await m.checked;
+    expect(flags).toEqual(['names a vault path']);
+    expect(recorded.map((r) => `${path.basename(r.file)} ${r.created} ${r.source}`)).toEqual(['ticket.md true git']);
+    expect(posts.find((p) => p.type === 'vaultCopy')).toMatchObject({
+      notice: { path: path.join('docs', 'ticket.md'), reason: 'copies vault file ticket.md' },
+    });
+    await provider.dispose();
   });
 });

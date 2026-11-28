@@ -18,13 +18,23 @@
 //   Claude session (`resume`). The first query presets the session id
 //   (`sessionId`), so the id is known before anything runs; it is the
 //   AgentDesk session id and the `providerSessionId`.
-// - Tools (S-37 scope): `canUseTool` allows reads inside the session folder
-//   and the context folders (`additionalDirectories`) and denies every
-//   write, shell command, web request and MCP call, telling the model why.
-//   Reads inside the cwd and read-only shell commands are allowed by the
-//   CLI itself without asking (S-00 finding 4). Tool entries, prompts and
-//   files touched are S-38. `settingSources: []`: the user's own allow
-//   rules don't apply.
+// - S-38, tools: `canUseTool` goes through claudePermissionPolicy.ts and
+//   the session's PermissionBroker (`permissions`, so the chat adds the
+//   vault flagger): reads inside the session folder and the context folders
+//   (`additionalDirectories`) are allowed by rule, edits / shell / web / MCP
+//   ask inline and the callback awaits the answer. "Always" is AgentDesk's
+//   own per-kind session rule, never a Claude permission update. Stop and
+//   dispose deny pending prompts. Reads inside the cwd and read-only shell
+//   commands are allowed by the CLI itself without asking (S-00 finding 4);
+//   S-24's per-turn git check covers shell writes. `settingSources: []`:
+//   the user's own allow rules don't apply.
+// - S-38, tool entries and files touched come from the event mapper; an
+//   approved edit's pre-edit snapshot is handed to it.
+// - S-38, resume (claudeResume.ts): `getSessionInfo` says whether Claude
+//   knows the session in this cwd; if not (or the CLI then says "no
+//   conversation found"), a new Claude session gets the saved transcript as
+//   context, with a notice, and its id becomes `providerSessionId`; a
+//   session whose cwd changed gets a warning.
 // - Stop / panel close / deactivation: interrupt, then `close()` (ends the
 //   CLI process). The provider closes every live query on dispose, so no
 //   `claude` process outlives the extension host.
@@ -34,6 +44,7 @@ import * as path from 'node:path';
 import type * as SdkModule from '@anthropic-ai/claude-agent-sdk';
 import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { PathPolicy } from '../../core/agent/pathPolicy';
+import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { promptWithAttachments } from '../../core/context/attachments';
 import { Emitter } from '../emitter';
 import type {
@@ -41,6 +52,7 @@ import type {
   AgentProvider,
   AgentSession,
   Attachment,
+  HistoryTurn,
   ModelInfo,
   PermissionDecision,
   SessionStatus,
@@ -48,8 +60,20 @@ import type {
 } from '../types';
 import { checkClaudeCli, type AvailabilityDeps, type ClaudeCliStatus } from './availability';
 import { ClaudeEventMapper, type ClaudeSdkMessage } from './claudeEventMapper';
+import { decideClaudeTool } from './claudePermissionPolicy';
+import { isUnknownSession, planResume, REPLAYED_NOTICE, type GetSessionInfo, type ResumeNotice } from './claudeResume';
 
-export type ClaudeSdk = Pick<typeof SdkModule, 'query'>;
+/** `query` always; `getSessionInfo` (S-38 resume check) when the bundle has it. */
+export type ClaudeSdk = Pick<typeof SdkModule, 'query'> & { getSessionInfo?: GetSessionInfo };
+
+/** The third argument of `canUseTool`, as far as AgentDesk reads it. */
+export interface CanUseToolOptions {
+  signal?: AbortSignal;
+  toolUseID?: string;
+  blockedPath?: string;
+  decisionReason?: string;
+  suppressAlwaysAllowRule?: boolean;
+}
 
 const OK_TTL_MS = 10 * 60_000;
 const BAD_TTL_MS = 30_000;
@@ -142,7 +166,7 @@ export class ClaudeCodeProvider implements AgentProvider {
     return this.open(opts, randomUUID(), false);
   }
 
-  /** S-37: resumes the Claude session by id; S-38 adds the fallback for ids Claude doesn't know. */
+  /** Resumes the Claude session (`providerSessionId`, else the id); replays the transcript when Claude doesn't know it (S-38). */
   resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession> {
     return this.open(opts, sessionId, true);
   }
@@ -153,10 +177,36 @@ export class ClaudeCodeProvider implements AgentProvider {
     if (!cli.ok) throw new Error(cli.reason);
     this.sdk ??= this.load();
     this.sdk.catch(() => (this.sdk = undefined));
+    let providerSessionId = resumed ? (opts.providerSessionId ?? sessionId) : sessionId;
+    let exists = resumed;
+    let replay: readonly HistoryTurn[] | undefined;
+    let notices: ResumeNotice[] = [];
+    if (resumed) {
+      const sdk = await this.sdk;
+      const plan = await planResume(
+        providerSessionId,
+        opts.cwd,
+        opts.history,
+        sdk.getSessionInfo?.bind(sdk),
+        randomUUID,
+      );
+      if (plan.mode === 'fresh') {
+        this.o.log?.info(
+          `Claude Code has no session ${providerSessionId} in ${opts.cwd}; starting ${plan.providerSessionId}${plan.history ? ' with the saved turns' : ''}.`,
+        );
+      }
+      providerSessionId = plan.providerSessionId;
+      exists = plan.mode === 'resume';
+      replay = plan.history;
+      notices = plan.notices;
+    }
     const session = new ClaudeCodeSession({
       sessionId,
-      providerSessionId: resumed ? (opts.providerSessionId ?? sessionId) : sessionId,
-      exists: resumed,
+      providerSessionId,
+      exists,
+      resumed,
+      ...(replay ? { replay } : {}),
+      notices,
       opts,
       executable: cli.executable,
       sdk: () => this.sdk!,
@@ -179,6 +229,12 @@ interface SessionInit {
   providerSessionId: string;
   /** The Claude session already exists on disk (resume it). */
   exists: boolean;
+  /** The AgentDesk session was reopened (the `session` event says `resumed`). */
+  resumed: boolean;
+  /** Saved turns for a fresh Claude session (S-38 replay). */
+  replay?: readonly HistoryTurn[];
+  /** Shown at the start of the first turn (S-38: replay, changed cwd). */
+  notices: readonly ResumeNotice[];
   opts: StartSessionOptions;
   executable: string;
   sdk: () => Promise<ClaudeSdk>;
@@ -219,22 +275,33 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 interface Live {
   query: Query;
   input: InputQueue;
+  /** The query resumes an existing Claude session. */
+  resuming: boolean;
+  /** `system/init` arrived (Claude accepted the session). */
+  started: boolean;
 }
 
 export class ClaudeCodeSession implements AgentSession {
   private readonly emitter = new Emitter<AgentEvent>();
   readonly events = this.emitter.event;
   readonly sessionId: string;
-  /** The Claude session id (front-matter `providerSessionId`). */
-  readonly providerSessionId: string;
+  /** S-38: permission prompts of this session (the chat adds the vault flagger). */
+  readonly permissions: PermissionBroker;
+  private _providerSessionId: string;
   private readonly mapper: ClaudeEventMapper;
   private readonly policy: PathPolicy;
   private live: Live | undefined;
   private exists: boolean;
+  private replay: readonly HistoryTurn[] | undefined;
+  private notices: ResumeNotice[];
+  /** The message of the running turn (resent once after an unknown-session fallback). */
+  private lastMessage: SDKUserMessage | undefined;
+  private fellBack = false;
   private model: string | undefined;
   private modelChanged = false;
   private _status: SessionStatus = 'idle';
   private turn = 0;
+  private ruled = 0;
   private turnEnd: (() => void) | undefined;
   private abortTimer: NodeJS.Timeout | undefined;
   private stderr: string[] = [];
@@ -242,11 +309,24 @@ export class ClaudeCodeSession implements AgentSession {
 
   constructor(private readonly s: SessionInit) {
     this.sessionId = s.sessionId;
-    this.providerSessionId = s.providerSessionId;
+    this._providerSessionId = s.providerSessionId;
     this.exists = s.exists;
+    this.replay = s.replay;
+    this.notices = [...s.notices];
     this.model = s.opts.model;
-    this.mapper = new ClaudeEventMapper(s.sessionId, s.exists, s.opts.model);
+    this.mapper = new ClaudeEventMapper(s.sessionId, s.resumed, s.opts.model);
     this.policy = new PathPolicy({ readRoots: [s.opts.cwd, ...s.opts.extraReadDirs], writeRoots: [s.opts.cwd] });
+    this.permissions = new PermissionBroker({
+      emit: (e) => {
+        if (!this.disposed) this.emitter.fire(e);
+      },
+      idPrefix: s.sessionId,
+    });
+  }
+
+  /** The Claude session id (front-matter `providerSessionId`); changes once if a replay starts a new one. */
+  get providerSessionId(): string {
+    return this._providerSessionId;
   }
 
   get status(): SessionStatus {
@@ -259,22 +339,29 @@ export class ClaudeCodeSession implements AgentSession {
     const done = new Promise<void>((resolve) => (this.turnEnd = resolve));
     this._status = 'running';
     this.emitter.fire({ type: 'turnStart', turnId: `${this.sessionId}:${++this.turn}` });
+    for (const n of this.notices.splice(0)) this.emitter.fire({ type: 'notice', ...n });
     this.fireAll(this.mapper.beginTurn());
     try {
-      const live = await this.ensureQuery();
-      if (this.modelChanged) {
-        this.modelChanged = false;
-        await live.query.setModel(sdkModel(this.model));
-      }
-      live.input.push({
+      const message: SDKUserMessage = {
         type: 'user',
         message: { role: 'user', content: promptWithAttachments(prompt, attachments) },
         parent_tool_use_id: null,
-      });
+      };
+      this.lastMessage = message;
+      await this.push(message);
     } catch (err) {
       this.fireAll(this.mapper.endTurn({ error: { message: errText(err) } }));
     }
     return done;
+  }
+
+  private async push(message: SDKUserMessage): Promise<void> {
+    const live = await this.ensureQuery();
+    if (this.modelChanged) {
+      this.modelChanged = false;
+      await live.query.setModel(sdkModel(this.model));
+    }
+    live.input.push(message);
   }
 
   setModel(model: string): void {
@@ -285,10 +372,13 @@ export class ClaudeCodeSession implements AgentSession {
     this.modelChanged = !!this.live;
   }
 
-  /** S-38 answers permission prompts; S-37 asks none. */
-  respond(_requestId: string, _decision: PermissionDecision): void {}
+  respond(requestId: string, decision: PermissionDecision): void {
+    this.permissions.respond(requestId, decision);
+  }
 
   async abort(): Promise<void> {
+    // Stop answers open prompts with deny, so Claude can end the turn.
+    this.permissions.cancelPending();
     if (!this.mapper.turnRunning) return;
     this.mapper.requestAbort();
     const live = this.live;
@@ -310,6 +400,8 @@ export class ClaudeCodeSession implements AgentSession {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     clearTimeout(this.abortTimer);
+    // Panel closed: a pending prompt resolves as denied.
+    this.permissions.dispose();
     const live = this.live;
     if (live && this.mapper.turnRunning) {
       this.mapper.requestAbort();
@@ -341,8 +433,9 @@ export class ClaudeCodeSession implements AgentSession {
     const sdk = await this.s.sdk();
     if (this.disposed) throw new Error('The session was closed.');
     const input = new InputQueue();
+    const resuming = this.exists;
     const query = sdk.query({ prompt: input, options: this.options() });
-    const live = { query, input };
+    const live: Live = { query, input, resuming, started: false };
     this.live = live;
     void this.pump(live);
     return live;
@@ -357,13 +450,17 @@ export class ClaudeCodeSession implements AgentSession {
       additionalDirectories: [...opts.extraReadDirs],
       pathToClaudeCodeExecutable: this.s.executable,
       ...(model ? { model } : {}),
-      ...(this.exists ? { resume: this.providerSessionId } : { sessionId: this.providerSessionId }),
+      ...(this.exists ? { resume: this._providerSessionId } : { sessionId: this._providerSessionId }),
       includePartialMessages: true,
       permissionMode: 'default',
       settingSources: [],
       mcpServersDelivery: 'argv',
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: systemText(opts) },
-      canUseTool: (toolName, input) => this.canUseTool(toolName, input),
+      systemPrompt: {
+        type: 'preset',
+        preset: 'claude_code',
+        append: systemText(opts, this.exists ? undefined : this.replay),
+      },
+      canUseTool: (toolName, input, o) => this.canUseTool(toolName, input, o),
       env: {
         ...process.env,
         CLAUDE_AGENT_SDK_CLIENT_APP: 'agentdesk',
@@ -377,20 +474,54 @@ export class ClaudeCodeSession implements AgentSession {
     };
   }
 
-  async canUseTool(toolName: string, input: Record<string, unknown>): Promise<PermissionResult> {
-    return decideClaudeTool(toolName, input, this.policy);
+  /** Claude's permission callback: rule or inline prompt (Claude waits for the answer). */
+  async canUseTool(
+    toolName: string,
+    input: Record<string, unknown>,
+    o: CanUseToolOptions = {},
+  ): Promise<PermissionResult> {
+    if (this.disposed) return { behavior: 'deny', message: 'The AgentDesk session was closed.' };
+    // Claude cancelled the call (interrupt): its open prompts are denied.
+    const onAbort = () => this.permissions.cancelPending();
+    o.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const { result, proposed } = await decideClaudeTool(
+        {
+          toolName,
+          input,
+          ...(o.toolUseID ? { toolUseID: o.toolUseID } : {}),
+          ...(o.blockedPath ? { blockedPath: o.blockedPath } : {}),
+          ...(o.decisionReason ? { decisionReason: o.decisionReason } : {}),
+          ...(o.suppressAlwaysAllowRule ? { suppressAlwaysAllowRule: true } : {}),
+        },
+        {
+          policy: this.policy,
+          cwd: this.s.opts.cwd,
+          ask: (q) => this.permissions.request(q),
+          emit: (e) => {
+            if (!this.disposed) this.emitter.fire(e);
+          },
+          nextId: () => `${this.sessionId}:r${++this.ruled}`,
+        },
+      );
+      if (proposed && result.behavior === 'allow') this.mapper.noteProposed(o.toolUseID, proposed);
+      return result;
+    } finally {
+      o.signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   private async pump(live: Live): Promise<void> {
     try {
       for await (const msg of live.query) {
         if (this.live !== live || this.disposed) break;
-        this.onMessage(msg);
+        this.onMessage(live, msg);
       }
       if (this.live === live) this.fireAll(this.mapper.endTurn({ error: { message: this.exitText('ended') } }));
     } catch (err) {
       if (this.live === live && !this.disposed) {
-        const tail = this.stderr.join('').trim().split(/\r?\n/).slice(-3).join(' ');
+        const tail = this.stderrTail(3);
+        if (this.fallBack(live, `${errText(err)} ${tail}`)) return;
         this.s.log?.warn(
           `Claude Code session ${this.sessionId}: query ended: ${errText(err)}${tail ? ` (${tail})` : ''}`,
         );
@@ -402,23 +533,58 @@ export class ClaudeCodeSession implements AgentSession {
     }
   }
 
-  private onMessage(msg: SDKMessage): void {
+  private onMessage(live: Live, msg: SDKMessage): void {
     const m = msg as unknown as ClaudeSdkMessage;
     if (m.type === 'system' && m.subtype === 'init') {
       this.exists = true;
+      live.started = true;
       this.s.log?.info(
         `Claude Code session ${this.sessionId}: ${String(m.model)} via CLI ${String(m.claude_code_version)}.`,
       );
     }
     const events = this.mapper.map(m);
+    const error = events.find((e): e is Extract<AgentEvent, { type: 'error' }> => e.type === 'error');
+    if (error && this.fallBack(live, `${error.message} ${this.stderrTail(3)}`)) return;
     // After an interrupt or an error result the SDK throws and the query is
     // over: close it now, so a message sent meanwhile starts a new query.
-    if (events.some((e) => e.type === 'error' || (e.type === 'done' && e.reason === 'aborted'))) this.closeQuery();
+    if (error || events.some((e) => e.type === 'done' && e.reason === 'aborted')) this.closeQuery();
     this.fireAll(events);
   }
 
+  /**
+   * S-38: resuming failed because Claude has no such conversation (before
+   * it started): once per session, start a new Claude session with the
+   * saved turns as context and resend the running turn's message.
+   */
+  private fallBack(live: Live, text: string): boolean {
+    if (!live.resuming || live.started || this.fellBack || !this.mapper.turnRunning || !isUnknownSession(text)) {
+      return false;
+    }
+    this.fellBack = true;
+    const was = this._providerSessionId;
+    this.closeQuery();
+    this.exists = false;
+    this._providerSessionId = randomUUID();
+    this.replay = this.s.opts.history;
+    this.s.log?.info(
+      `Claude Code session ${this.sessionId}: Claude has no conversation ${was}; replaying the saved turns into ${this._providerSessionId}.`,
+    );
+    this.emitter.fire({ type: 'notice', level: 'info', code: 'replayed', text: REPLAYED_NOTICE });
+    const message = this.lastMessage;
+    if (message) {
+      this.push(message).catch((err: unknown) =>
+        this.fireAll(this.mapper.endTurn({ error: { message: errText(err) } })),
+      );
+    }
+    return true;
+  }
+
+  private stderrTail(lines: number): string {
+    return this.stderr.join('').trim().split(/\r?\n/).slice(-lines).join(' ');
+  }
+
   private exitText(what: string): string {
-    const tail = this.stderr.join('').trim().split(/\r?\n/).slice(-1)[0];
+    const tail = this.stderrTail(1);
     return `Claude Code ${what} before the reply was complete${tail ? `: ${tail}` : '.'}`;
   }
 
@@ -438,43 +604,24 @@ export class ClaudeCodeSession implements AgentSession {
   }
 }
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
-
-/**
- * S-37 tool rule: reads inside the session folder or the context folders
- * are allowed, everything else is denied (S-38 brings the inline prompts).
- */
-export async function decideClaudeTool(
-  toolName: string,
-  input: Record<string, unknown>,
-  policy: PathPolicy,
-): Promise<PermissionResult> {
-  if (READ_TOOLS.has(toolName)) {
-    const p = [input.file_path, input.path, input.notebook_path].find((v): v is string => typeof v === 'string');
-    const decision = await policy.resolve(p ?? policy.cwd, 'read');
-    if (decision.ok) return { behavior: 'allow', updatedInput: input };
-    return { behavior: 'deny', message: `AgentDesk ${decision.reason}.` };
-  }
-  return {
-    behavior: 'deny',
-    message: `AgentDesk does not allow ${toolName} in Claude Code sessions yet: only reading files in the session folder and the context folders is allowed. Describe the change instead, and the user can apply it.`,
-  };
-}
-
 function sdkModel(model: string | undefined): string | undefined {
   return model && model !== DEFAULT_MODEL ? model : undefined;
 }
 
-function systemText(opts: StartSessionOptions): string {
+/** The appended system prompt: AgentDesk's context, the approval rule, and (replay) the saved turns. */
+function systemText(opts: StartSessionOptions, history?: readonly HistoryTurn[]): string {
   const extra = opts.extraReadDirs.length
     ? ` You may also read the work item's context folders: ${opts.extraReadDirs.join(', ')}.`
     : '';
-  return [
+  const parts = [
     opts.systemContext.trim(),
-    `You are running inside AgentDesk. The session folder is ${opts.cwd}.${extra} In this version you can only read files there; file edits, shell commands and web requests are denied, so describe changes instead.`,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+    `You are running inside AgentDesk. The session folder is ${opts.cwd}.${extra} You can read files there. File edits, shell commands, web requests and MCP tools need the user's approval in AgentDesk; make changes in the session folder, and never write into the context folders.`,
+  ];
+  if (history?.length) {
+    const lines = history.map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text}`);
+    parts.push(`The conversation so far (continue it):\n\n${lines.join('\n\n')}`);
+  }
+  return parts.filter(Boolean).join('\n\n');
 }
 
 /** The SDK's JS, bundled by esbuild into dist/claudeAgentSdk.js (next to extension.js). */
