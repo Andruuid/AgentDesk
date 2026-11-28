@@ -1,0 +1,155 @@
+# Provider event streams (S-00 spike notes)
+
+Recorded 2026-11-28 on Windows 11, Node 24.13. Input for `src/providers/types.ts` (S-05) and the session transcript format (S-19).
+
+## What ran
+
+| | `@github/copilot-sdk` | `@anthropic-ai/claude-agent-sdk` |
+|---|---|---|
+| Version (exact pin in `spikes/package.json`) | 1.0.34 (bundled runtime reports `copilotVersion` 1.0.112) | 0.3.332, run against the user's `claude` CLI 2.1.273 (`pathToClaudeCodeExecutable`) |
+| Script | `spikes/copilot-sdk-hello.mjs` | `spikes/claude-agent-sdk-hello.mjs` |
+| Raw log (not committed) | `spikes/out/copilot.jsonl` (667 lines) | `spikes/out/claude.jsonl` (257 lines) |
+| Auth used | `authType: "gh-cli"`: the `gh` CLI's GitHub login, no Copilot CLI install | `claude auth status`: claude.ai login (Pro) |
+| Model | none chosen → `auto`; Copilot Fusion picked `mai-code-2-flash` | `haiku` → `claude-haiku-4-5-20251001` |
+| Phases observed | main prompt, resume, abort, error (unknown model), plus a probe asking for Claude models | main prompt, resume, abort (`AbortController`), interrupt (`q.interrupt()`), error (unknown model) |
+| Cost | about 3 premium requests | about $0.11 over two full runs |
+
+Both scripts build a fresh scratch git repo under `%TEMP%` with `notes.txt` (`status: draft`) and send the same prompt: read `notes.txt`, change `status: draft` to `status: reviewed` with the file-edit tool, run `git status --short`, and answer in one sentence. Each log line is `{t, phase, kind, …}`. `kind: "sdk"` holds the raw SDK event or message, plus `fileEdited`: whether the edit was already on disk when the event arrived. `kind: "spike"` is what the script itself saw (permission callbacks, thrown errors, model lists).
+
+### Findings that change the plan
+
+1. **No separate Copilot CLI install is needed.** `@github/copilot-sdk` pulls in `@github/copilot-sdk-win32-x64`, which contains the whole runtime, and the README says starting the SDK downloads nothing. `COPILOT_CLI_PATH` overrides it. Auth fell back to the `gh` CLI login (`getAuthStatus()` → `{isAuthenticated: true, authType: "gh-cli"}`). S-35's `isAvailable()` should be `client.start()` + `getAuthStatus().isAuthenticated`, not "is `copilot` on PATH". The bundled runtime means one platform package per OS, and the `.vsix` gets bigger.
+2. **`@github/copilot-sdk` is deprecated.** npm prints *"Deprecated: migrate to @microsoft/copilot-sdk"* (current version 2.0.4, with a v2 breaking-changes doc). S-35 has to choose: pin 1.0.34 (works today) or move to `@microsoft/copilot-sdk` 2.x and re-check this table.
+3. **For this account, Copilot offers no Claude models, and no explicit models at all.** `listModels()` and `rpc.models.list()` returned `models: []`. Only the `auto` tiers came back (`balance` enabled; Fusion `high`/`max` show `user_not_eligible`, "not available for the user's Copilot plan"). `createSession({model: "claude-haiku-4.5"})` and `"claude-sonnet-5"` both failed at first send with `session.error {errorType: "query", message: 'Model "claude-haiku-4.5" is not available.'}`. `rpc.models.getBuiltInCatalog()` does list many `claude-*` ids, but that is the runtime's static catalog, not what the plan allows. **The "Claude on a Copilot plan" assumption fails on this plan.** S-35's model picker must handle an empty list plus `auto`, and must never offer catalog ids.
+4. **Read-only shell commands never ask for permission in either SDK.** `git status --short` ran without a prompt: Claude classes it read-only, and Copilot's shell permission never fired. Writes made through a shell can't be gated by the permission callback alone, which confirms the S-24 per-turn `git status` check.
+5. **The shell tool name isn't stable.** Claude called `PowerShell` in run 1 and `Bash` in run 2, on the same prompt and machine. Copilot calls it `powershell`. Classify tools by kind, not by exact name.
+
+## Copilot SDK (`@github/copilot-sdk` 1.0.34)
+
+API shape: `new CopilotClient(opts)` → `await client.start()` → `client.createSession({model, streaming: true, workingDirectory, onPermissionRequest})` → `session.on(handler)` gets every `SessionEvent` (`{id, parentId, timestamp, type, data, ephemeral?, agentId?}`) → `session.send({prompt})` (resolves with the message id as soon as the message is queued) → the turn ends at `session.idle`. Events with `ephemeral: true` aren't written to the runtime's own session log. The stream is noisy: 667 events for four short turns, many of them `model.*` telemetry events missing from the typed union (`model.turn_started`, `model.telemetry`, `model.captured_assignment_context`, …). **The provider must map an allow-list of event types and drop the rest.**
+
+| Concern | How it is reported (observed unless marked) |
+|---|---|
+| Text deltas | `assistant.message_start {messageId, phase: "commentary" \| "final_answer"}`, then `assistant.message_delta {messageId, deltaContent}` (ephemeral), then `assistant.message {messageId, content, toolRequests[], model}`. The final event always comes, streaming or not. `assistant.reasoning_delta {reasoningId, deltaContent}` / `assistant.reasoning` carry reasoning text. `assistant.streaming_delta` (220 of them) is a byte-progress signal, not text: ignore it. Turn steps are bracketed by `assistant.turn_start {turnId}` / `assistant.turn_end`. |
+| Tool call and result | `assistant.tool_call_delta {toolCallId, toolName, inputDelta}` streams the arguments. Then `tool.execution_start {toolCallId, toolName, arguments, toolTitle, shellToolInfo?}`, then `tool.execution_complete {toolCallId, success, result: {content, detailedContent?}, error?, fileEdits?, shellExecution?}`. A denied call ends with `success: false, error.message: "The user rejected this tool call. User feedback: …"`. Tool names seen: `view`, `glob`, `apply_patch`, `powershell`. Several calls can run in parallel (view + glob came in one step). |
+| Permission request | `onPermissionRequest(request, invocation)` is called, and `permission.requested {requestId, permissionRequest}` / `permission.completed {requestId, toolCallId, result: {kind: "approved" \| "denied-interactively-by-user"}}` are emitted as events. `request.kind`: `read` \| `write` \| `shell` \| `url` \| `mcp` \| `custom-tool` \| `memory` \| `hook` \| …. Reads ask too (`view`, `glob` with `path`). The handler may return a promise, so an inline UI prompt can await the user. Decisions: `approve-once`, `approve-for-session`, `approve-for-location`, `approve-permanently`, `reject {feedback}`, `user-not-available`, `no-result`. `canOfferSessionApproval` says whether "Always" can be shown. Shell requests (from types, not observed) carry `fullCommandText`, `commands[].readOnly`, `possiblePaths`, `hasWriteFileRedirection`. |
+| File edit (before / after) | **Both.** *Before:* the `write` permission request has `fileName`, `intention`, a unified `diff`, `newFileContents`, and `fileEdits[{before: {path, content}, after: {path, content}}]`. The file was unchanged on disk when the handler ran (`fileAlreadyEdited: false`). *After:* `tool.execution_complete.fileEdits [{path, kind: "edit"}]` plus `result.detailedContent` (the diff). Under `approve-for-session` later writes won't ask, so the after-event is the only reliable source. `session.workspace_file_changed` (from types) covers the session's own workspace folder only, not the repo. |
+| Shell command | `tool.execution_start {toolName: "powershell", arguments: {command, description}, shellToolInfo: {possiblePaths, hasWriteFileRedirection}}`, then `tool.shell_output {stream: "stdout", text, sequence}` and `tool.execution_partial_result {partialOutput}` (live output), then `tool.execution_complete {shellExecution: {exitCode}, result.content}`. `sandbox.decision` reports that Windows has no sandbox backend (`backend: "unsupported"`). |
+| Session id and resume | `session.sessionId` exists right after `createSession()`. A custom `sessionId` can be passed in. The first event is `session.start {sessionId, copilotVersion, context: {cwd, gitRoot, branch}}`. The runtime keeps state in `~/.copilot/session-state/<id>/`. `client.resumeSession(id, config)` returned the **same id** and emitted `session.resume`, and the model remembered the earlier turn ("reviewed"). Handlers (`onPermissionRequest`, tools, hooks) must be passed again on resume. `listSessions()` / `deleteSession()` exist. `session.title_changed` gives an auto title (the first prompt, truncated). |
+| Abort | `session.abort()` resolved in ~45 ms. Events: `abort {reason: "user_initiated"}`, `session.info {infoType: "cancellation"}`, `agent.interrupted {cancelPhase: "mid_stream"}`, `assistant.turn_end`, `session.idle {aborted: true}`. The session stays usable. |
+| Error | Unknown model: `createSession` succeeds, `send()` resolves, then `session.error {errorType: "query", message}` arrives about 60 ms later. Nothing throws. The script stopped listening at `session.error`, so it didn't record whether a `session.idle` follows. Treat `session.error` as the end of the turn. `session.warning` and `model.call_failure` exist in the types (not observed). |
+| Models offered | `listModels()` returns `ModelInfo {id, name, provider?, capabilities, policy?, billing?, supportedReasoningEfforts?}`. **This account got `[]`.** Only `auto` (Fusion) worked, picking `mai-code-2-flash`. The pick is reported in `session.auto_mode_resolved {chosenModel, selectionReason}` and `session.model_change {newModel: "auto"}`. No Claude models (see Findings 3). |
+| Usage | `assistant.usage` / `session.usage_info` per call; `session.usage_checkpoint {totalPremiumRequests, totalNanoAiu}` at idle. |
+
+## Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` 0.3.332)
+
+API shape: `query({prompt, options})` returns an async iterator of `SDKMessage`, plus control methods (`interrupt()`, `supportedModels()`, `setPermissionMode()`, …). Options used: `cwd`, `pathToClaudeCodeExecutable`, `model`, `includePartialMessages: true`, `permissionMode: "default"`, `settingSources: []` (so user allow rules don't hide prompts), `canUseTool`, `maxTurns`, `stderr`. Each message carries `session_id` and `uuid`. Each complete content block arrives as its own `assistant` message (thinking, text and tool_use are separate messages).
+
+| Concern | How it is reported (observed unless marked) |
+|---|---|
+| Text deltas | Only with `includePartialMessages`: `stream_event {event: content_block_delta {delta: {type: "text_delta", text}}}` (raw Anthropic stream events: `message_start`, `content_block_start/delta/stop`, `message_stop`). Then the full block as `assistant {message: {content: [{type: "text", text}]}}`. Thinking blocks arrive with empty `thinking` and only a `signature` (redacted); `system/thinking_tokens {estimated_tokens}` gives progress only. |
+| Tool call and result | `assistant` with `content: [{type: "tool_use", id, name, input}]`, then `user` with `content: [{type: "tool_result", tool_use_id, content, is_error?}]` and a structured `tool_use_result` (Edit: `{filePath, oldString, newString, originalFile, structuredPatch}`; Bash: `{stdout, stderr, interrupted}`). Tool names seen: `Read`, `Edit`, `Bash`, `PowerShell`. `system/task_summary {detail: "Reading notes.txt"}` gives a short status line. `tool_progress` messages exist in the types (not observed for short calls). |
+| Permission request | `canUseTool(toolName, input, {signal, suggestions, toolUseID, requestId, displayName, description, title?, blockedPath?, decisionReason?})` must return `{behavior: "allow", updatedInput?, updatedPermissions?}` or `{behavior: "deny", message, interrupt?}`. The callback is the only signal: no event goes into the message stream. Observed **only for `Edit`**. `Read` inside `cwd` and read-only `git status` were auto-allowed. `suggestions` held `[{type: "setMode", mode: "acceptEdits", destination: "session"}]`; returning them as `updatedPermissions` is the "Always" button. `result.permission_denials[]` lists denials, and `SDKPermissionDeniedMessage` reports auto-denials (from types). |
+| File edit (before / after) | **Before only while a prompt is needed:** `canUseTool("Edit", {file_path, old_string, new_string})` ran with the file unchanged on disk. No full diff, but the input is enough to build one. Under `acceptEdits` / "Always" no callback runs (from types). **After, always:** the `user` tool_result message has `tool_use_result.originalFile` (full before-content) and `structuredPatch` hunks, and the file was already changed when it arrived. `PreToolUse` / `PostToolUse` hooks exist (from types, not tried) and would give a before-signal with no prompt. |
+| Shell command | `tool_use {name: "Bash" \| "PowerShell", input: {command, description}}`, then tool_result with `tool_use_result {stdout, stderr, interrupted}`. No exit code field was seen. No permission callback for read-only commands. |
+| Session id and resume | `session_id` arrives on the first message (`system/init {session_id, model, tools[], cwd, permissionMode, claude_code_version, …}`). It can be preset with `options.sessionId`. `options.resume: id` in a new `query()` kept the **same `session_id`**, and the model remembered the edit ("reviewed"). `forkSession: true` branches instead (from types). Transcripts live under `~/.claude/projects/`. `system/post_turn_summary {status_category, status_detail}` gives a one-line summary per turn, a candidate for auto-titles and handoff. |
+| Abort | Two ways. (a) `options.abortController.abort()` on the first delta: the turn **still ran to completion** (full text, `result/success`), and then the iterator threw `Error("Operation aborted")`. That's no use as a stop button. (b) `q.interrupt()` in streaming-input mode (prompt given as an async iterable): resolved in 2 ms with `{still_queued: []}`. Output stopped after "1 2 3". The stream then sent `user "[Request interrupted by user]"` and `result {subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_streaming"}`, and **the iterator then threw** `"Claude Code returned an error result: …"`. Map that throw to `done(aborted)`, not to an error. **S-38 should use streaming-input mode and `interrupt()`.** |
+| Error | Unknown model: `assistant {error: "model_not_found", content: [text explaining]}`, then `result {subtype: "success", is_error: true, api_error_status: 404, terminal_reason: "api_error"}`, then the iterator throws. The CLI's stderr printed `[claude-code:unrecognized_model]`. The `SDKAssistantMessageError` codes are `authentication_failed`, `billing_error`, `rate_limit`, `overloaded`, `model_not_found`, `server_error`, `max_output_tokens`, …. Don't rely on `result.subtype` alone: check `is_error`. |
+| Models offered | `q.supportedModels()` → `[{value, resolvedModel, displayName, description, supportsEffort, …}]`: `default` (= `claude-sonnet-5`), `sonnet` (= `claude-sonnet-5`), `claude-fable-5-2[1m]`, `opus` (= `claude-opus-5`), `haiku` (= `claude-haiku-4-5-20251001`). Store `resolvedModel` in the transcript, and the alias as the user's choice. |
+| Usage | `result {total_cost_usd, usage, modelUsage, num_turns, duration_ms}`; `rate_limit_event {rate_limit_info: {status, unifiedWindows}}`, useful for the billing badge (S-37). |
+
+## `vscode.lm` (for comparison; from the VS Code API, not recorded in S-00)
+
+| Concern | How it is reported |
+|---|---|
+| Text deltas | `response.stream` yields `LanguageModelTextPart {value}` (or `response.text` for strings only). |
+| Tool call and result | `LanguageModelToolCallPart {callId, name, input}` in the stream. **AgentDesk runs the tool** and sends the next request with `LanguageModelToolResultPart`. |
+| Permission request | None from the API. AgentDesk's own loop (S-22) creates it before running a tool. |
+| File edit | None from the API. AgentDesk's loop applies a `WorkspaceEdit` after approval, so before/after content is known exactly. |
+| Shell command | Not in the minimal loop (spec §4.1: read, list, search, propose edit). |
+| Session id and resume | None. AgentDesk generates the id and resends the history from the transcript every request. |
+| Abort | `CancellationTokenSource.cancel()` on the request token. |
+| Error | `LanguageModelError` with `code` `NoPermissions` / `Blocked` / `NotFound` (+ generic errors). |
+| Models offered | `vscode.lm.selectChatModels({vendor: "copilot"})` → `{id, family, name, maxInputTokens}`. |
+
+## Proposed `AgentSession` event union (for S-05)
+
+Design rules taken from the recordings:
+
+- The provider gets the session id, and does so early (Copilot: after create; Claude: first message; `vscode.lm`: AgentDesk mints it). So `startSession()` resolves only after the id is known.
+- Permissions are a **request / response pair**: the SDK callbacks are async, so the provider holds the pending promise, emits `permission`, and waits for `session.respond(requestId, decision)`.
+- File edits are reported in two phases. `proposed` comes from a permission request or from the AgentDesk loop and may be missing. `applied` is always sent, after the write, with the before-content when the SDK gives it (both do). Files touched (S-23) keys off `applied`. `git HEAD` stays the fallback baseline for shell writes (S-24).
+- A tool's kind is classified once in the provider (`read | edit | shell | search | web | mcp | other`), so the UI never matches on `Bash` vs `PowerShell` vs `powershell`.
+- Deltas carry a `messageId`, and a final `message` event carries the authoritative text. The webview replaces the streamed text with the final text.
+- Telemetry, MCP, skill and status noise isn't in the union. The provider drops it, except for one optional `status` line.
+
+```ts
+export type ToolKind = 'read' | 'edit' | 'shell' | 'search' | 'web' | 'mcp' | 'other';
+export type PermissionDecision = 'allow' | 'allowAlways' | 'deny';
+
+export type AgentEvent =
+  | { type: 'session'; sessionId: string; model?: string; resumed: boolean }
+  | { type: 'turnStart'; turnId: string }
+  | { type: 'textDelta'; messageId: string; text: string }
+  | { type: 'reasoningDelta'; messageId: string; text: string }
+  | { type: 'message'; messageId: string; text: string }                // final text of one assistant message
+  | { type: 'toolCall'; callId: string; tool: string; kind: ToolKind; title: string; input: unknown }
+  | { type: 'toolOutput'; callId: string; stream: 'stdout' | 'stderr'; text: string } // live shell output
+  | { type: 'toolResult'; callId: string; ok: boolean; output: string; error?: string; exitCode?: number }
+  | { type: 'permission'; requestId: string; callId?: string; kind: ToolKind; title: string;
+      detail?: string; path?: string; command?: string; diff?: string; canAlwaysAllow: boolean }
+  | { type: 'permissionResolved'; requestId: string; decision: PermissionDecision; by: 'user' | 'rule' }
+  | { type: 'fileEdit'; callId?: string; path: string; op: 'create' | 'edit' | 'delete';
+      phase: 'proposed' | 'applied'; before?: string; after?: string; diff?: string }
+  | { type: 'usage'; inputTokens?: number; outputTokens?: number; costUsd?: number; premiumRequests?: number }
+  | { type: 'status'; text: string }                                    // transient, never persisted
+  | { type: 'done'; reason: 'completed' | 'aborted' | 'maxTurns'; text?: string }
+  | { type: 'error'; code: 'auth' | 'modelNotFound' | 'rateLimit' | 'billing' | 'network' | 'unknown';
+      message: string; retryable: boolean };
+
+export interface AgentSession {
+  readonly sessionId: string;
+  readonly events: Event<AgentEvent>;          // vscode.Event-like
+  send(prompt: string, attachments?: string[]): Promise<void>;  // resolves at done/error
+  respond(requestId: string, decision: PermissionDecision, feedback?: string): void;
+  abort(): Promise<void>;                      // Copilot: session.abort(); Claude: q.interrupt(); lm: token.cancel()
+  dispose(): Promise<void>;                    // Copilot: disconnect(); Claude: end input iterable
+}
+```
+
+Mapping summary:
+
+| `AgentEvent` | Copilot | Claude | `vscode.lm` |
+|---|---|---|---|
+| `session` | `session.start` / `session.resume` | `system/init` | minted by AgentDesk |
+| `textDelta` / `message` | `assistant.message_delta` / `assistant.message` | `stream_event text_delta` / `assistant` text block | `LanguageModelTextPart` / end of stream |
+| `toolCall` / `toolResult` | `tool.execution_start` / `tool.execution_complete` | `assistant` tool_use / `user` tool_result | `LanguageModelToolCallPart` / AgentDesk's own run |
+| `toolOutput` | `tool.shell_output` | (`tool_progress`, from types) | — |
+| `permission` (+ `respond`) | `onPermissionRequest` | `canUseTool` | AgentDesk's loop |
+| `fileEdit proposed` | `write` permission request (`fileEdits`, `diff`) | `canUseTool("Edit"/"Write", input)` | AgentDesk's loop |
+| `fileEdit applied` | `tool.execution_complete.fileEdits` + `detailedContent` | tool_result `tool_use_result` (`originalFile`, `structuredPatch`) | after `WorkspaceEdit` |
+| `done` | `session.idle` (`aborted` flag) | `result` (`terminal_reason`), and catch the throw that follows an interrupt | end of stream / cancellation |
+| `error` | `session.error` | `assistant.error` + `result.is_error`, or the iterator throwing | `LanguageModelError` |
+
+## Proposed transcript turn kinds (for S-19)
+
+Persisted at turn end (rule 6 of "Performance"). Deltas, `status` and `usage` stay in memory except for a per-turn usage total. Each kind is one HTML-comment-marked block in the session markdown. Tool output is stored in full and indexed (as decided in the plan).
+
+| Kind | Fields | Comes from |
+|---|---|---|
+| `user` | text, attachments[] | `send()` |
+| `assistant` | text, model (resolved id), reasoning? (optional, collapsed) | `message` |
+| `tool` | callId, tool, kind, title, input (JSON), ok, output, error? | `toolCall` + `toolResult` |
+| `shell` | callId, command, cwd?, exitCode?, output | `toolCall`/`toolResult` with `kind: 'shell'`. A kind of its own because S-24 and search treat commands specially. |
+| `fileEdit` | callId?, path, op, diff (always stored as a unified diff, even when the SDK gives before/after text) | `fileEdit` with `phase: 'applied'` |
+| `permission` | requestId, kind, title, path?/command?, decision, by | `permission` + `permissionResolved` |
+| `notice` | level (`info` \| `warning` \| `error`), code?, text | `error`, abort (`done` with `aborted`), resume marker, model switch, auto-model pick (`session.auto_mode_resolved`) |
+
+Front-matter additions this implies for S-19: `providerSessionId` (the SDK's id, which equals AgentDesk's for Copilot/Claude and is absent for `vscode.lm`), `billing` (S-37), and `model` as the resolved id, with the user's alias (`auto`, `haiku`) kept separately.
+
+## Open questions for later slices
+
+- S-35: pin `@github/copilot-sdk` 1.0.34 or move to `@microsoft/copilot-sdk` 2.x (Findings 2)? The bundled runtime also needs per-platform `.vsix` packaging, or a runtime fetch, for S-43.
+- S-35/S-42: with no Claude models on this plan, the Copilot-route Claude option has to be hidden based on `listModels()`, and the S-42 escape hatch matters more.
+- S-38: use streaming-input mode throughout (needed for `interrupt()`, and it also allows mid-turn `setPermissionMode` for "Always allow edits").
+- S-22/S-36/S-38: Copilot asks permission for reads, Claude doesn't (inside `cwd`). Decide whether AgentDesk auto-approves `read` inside the worktree and the vault `context/` folder, so the two providers behave the same.
