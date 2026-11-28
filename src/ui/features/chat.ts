@@ -17,6 +17,8 @@
 // S-24: every live panel gets the vault-safety module (chat/vaultSafety.ts):
 // vault-leak flags on permission prompts and the per-turn git check. One
 // fingerprint cache (VaultFingerprints) per window, shared by all panels.
+// S-25: every live panel gets the mentions module (chat/mentions.ts):
+// `@file` / `#context` suggestions and the attached files' content.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -47,6 +49,8 @@ import { FilesTouchedModule } from '../chat/filesTouched';
 import { openTouchedFile, snapshotStoreFor } from '../diff/snapshotContentProvider';
 import { SessionStatusModule } from '../chat/sessionStatus';
 import { VaultSafetyModule } from '../chat/vaultSafety';
+import { MentionsModule } from '../chat/mentions';
+import { findCwdFiles } from '../chat/fileSearch';
 import { runGit } from '../../core/git/gitExec';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
 import { contextDir } from '../../core/vault/contextRepo';
@@ -314,6 +318,15 @@ function openPanel(
     const status = new SessionStatusModule(doc, ctx.statusBus, persistence, controller);
     controller.register(status);
     controller.register(new PermissionsModule(session, controller));
+    controller.register(
+      new MentionsModule({
+        cwd: o.cwd,
+        itemDir: () => (doc.meta.workItem ? ctx.catalog.item(doc.meta.workItem)?.dir : undefined),
+        listFiles: findCwdFiles,
+        view: controller,
+        log: ctx.log,
+      }),
+    );
     controller.register(
       new VaultSafetyModule({
         session,

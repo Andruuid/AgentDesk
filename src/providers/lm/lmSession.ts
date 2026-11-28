@@ -7,10 +7,12 @@
 // the tool loop (toolLoop.ts); permission prompts go through the session's
 // PermissionBroker (`respond`); Stop and dispose deny pending prompts. Only
 // the turn's text is kept as history, not the tool exchanges.
+// S-25: `send(prompt, attachments)` puts the attached files' blocks after
+// the prompt in the request's user message (lmMessages.requestPrompt).
 
 import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { Emitter } from '../emitter';
-import type { AgentEvent, AgentSession, PermissionDecision, SessionStatus } from '../types';
+import type { AgentEvent, AgentSession, Attachment, PermissionDecision, SessionStatus } from '../types';
 import {
   type ChatTurn,
   INPUT_BUDGET_SHARE,
@@ -19,6 +21,7 @@ import {
   estimateTokens,
   firstKeptTurn,
   mapLmError,
+  requestPrompt,
 } from './lmMessages';
 import { type LmResponsePart, type LmToolDef, type LoopMessage, type LoopTool, runToolLoop } from './toolLoop';
 
@@ -96,7 +99,9 @@ export class LmSession implements AgentSession {
     return this.history.map((t) => ({ ...t }));
   }
 
-  async send(prompt: string): Promise<void> {
+  async send(userPrompt: string, attachments?: readonly Attachment[]): Promise<void> {
+    // S-25: attached files go into this request's user message (and so into the in-memory history).
+    const prompt = requestPrompt(userPrompt, attachments);
     if (this.controller) throw new Error('A turn is already running.');
     const controller = new AbortController();
     this.controller = controller;

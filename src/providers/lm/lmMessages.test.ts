@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '../types';
-import { type ChatTurn, NO_MODEL_MESSAGE, estimateTokens, firstKeptTurn, mapLmError, toLmMessages } from './lmMessages';
+import {
+  type ChatTurn,
+  NO_MODEL_MESSAGE,
+  estimateTokens,
+  firstKeptTurn,
+  mapLmError,
+  requestPrompt,
+  toLmMessages,
+} from './lmMessages';
 import { type LmModelPort, type LmPort, LmSession } from './lmSession';
 
 const factory = {
@@ -83,6 +91,15 @@ describe('LmSession', () => {
     expect(events.at(-2)).toMatchObject({ type: 'message', text: 'Hello' });
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'completed', text: 'Hello' });
     expect(s.status).toBe('idle');
+  });
+
+  it('puts attached files into the request after the prompt (S-25)', async () => {
+    const { port, calls } = fakePort({ chunks: ['A1'] });
+    const s = new LmSession('s1', port, 'ctx');
+    const block = 'Attached file: src/a.ts\n```ts\nx\n```';
+    await s.send('Q1', [{ name: '@src/a.ts', text: block }]);
+    expect(calls[0]!.prompt).toBe(`Q1\n\n${block}`);
+    expect(requestPrompt('Q', undefined)).toBe('Q');
   });
 
   it('sends the earlier turns with the second message', async () => {

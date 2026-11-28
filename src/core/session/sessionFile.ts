@@ -64,6 +64,12 @@ interface TurnBase {
 export interface UserTurn extends TurnBase {
   kind: 'user';
   text: string;
+  /**
+   * S-25: names of the files attached to this message (`@src/checkout.ts`
+   * relative to the session cwd, `#ticket.md` relative to the item's
+   * `context/`), in the turn marker. Names only: the content went into the
+   * request and is not kept here.
+   */
   attachments?: string[];
 }
 export interface AssistantTurn extends TurnBase {

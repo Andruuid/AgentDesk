@@ -55,8 +55,8 @@ export class SessionPersistence implements ChatModule {
     return this.writer.file;
   }
 
-  onUserMessage(text: string): void {
-    this.recorder.userMessage(text);
+  onUserMessage(text: string, attachments: readonly string[] = []): void {
+    this.recorder.userMessage(text, attachments);
   }
 
   onEvent(e: AgentEvent): void {
@@ -174,8 +174,14 @@ export function notifyCatalog(catalog: Catalog, saved: SavedFile): Promise<void>
 export function historyItems(turns: readonly Turn[]): HistoryItem[] {
   const out: HistoryItem[] = [];
   for (const t of turns) {
-    if (t.kind === 'user') out.push({ role: 'user', text: t.text });
-    else if (t.kind === 'assistant') out.push({ role: 'assistant', text: t.text });
+    if (t.kind === 'user') {
+      // S-25: the attached files' names, shown as chips.
+      out.push({
+        role: 'user',
+        text: t.text,
+        ...(t.attachments?.length ? { attachments: t.attachments.slice(0, 100) } : {}),
+      });
+    } else if (t.kind === 'assistant') out.push({ role: 'assistant', text: t.text });
     else if (t.kind === 'notice') out.push({ role: 'notice', text: t.text, level: t.level });
     else if (t.kind === 'tool') {
       const tool: ToolView = {

@@ -406,3 +406,108 @@ button.secondary:hover {
 .vault-copy-state {
   color: var(--vscode-descriptionForeground);
 }
+
+/* S-25: @file / #context mentions: popup above the input, chips on the input and on sent messages. */
+.mention-input {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mention-input textarea {
+  min-height: 3em;
+}
+
+.mention-popup {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  margin-bottom: 4px;
+  max-height: 16em;
+  overflow-y: auto;
+  z-index: 10;
+  color: var(--vscode-editorSuggestWidget-foreground, var(--vscode-foreground));
+  background: var(--vscode-editorSuggestWidget-background, var(--vscode-editorWidget-background));
+  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--vscode-panel-border));
+}
+
+.mention-popup ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mention-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.mention-item.active {
+  color: var(--vscode-editorSuggestWidget-selectedForeground, var(--vscode-list-activeSelectionForeground));
+  background: var(--vscode-editorSuggestWidget-selectedBackground, var(--vscode-list-activeSelectionBackground));
+}
+
+.mention-item.disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.mention-detail,
+.mention-reason,
+.mention-empty {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mention-reason {
+  margin-left: auto;
+  font-style: italic;
+}
+
+.mention-empty {
+  padding: 4px 8px;
+}
+
+.mention-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mention-chips.sent {
+  margin-top: 4px;
+}
+
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 0.9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+}
+
+.chip-remove {
+  align-self: center;
+  padding: 0 2px;
+  border: none;
+  color: inherit;
+  background: transparent;
+}

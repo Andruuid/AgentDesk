@@ -25,7 +25,8 @@ export type SessionMessage = Extract<
       | 'setDefaultModel'
       | 'permission'
       | 'openFileTouched'
-      | 'vaultCopyAction';
+      | 'vaultCopyAction'
+      | 'mentionQuery';
   }
 >;
 
@@ -39,7 +40,7 @@ export interface ChatPanelOptions {
 export class ChatPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly messages = new vscode.EventEmitter<SessionMessage>();
-  /** ready / send / abort / setModel / setDefaultModel / permission / openFileTouched / vaultCopyAction from the webview, already validated. */
+  /** ready / send / abort / setModel / setDefaultModel / permission / openFileTouched / vaultCopyAction / mentionQuery from the webview, already validated. */
   readonly onMessage = this.messages.event;
   private disposed = false;
 

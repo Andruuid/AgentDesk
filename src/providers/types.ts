@@ -79,6 +79,19 @@ export interface Disposable {
 /** Same shape as `vscode.Event<T>`, so a vscode.EventEmitter's `event` fits too. */
 export type EventSource<T> = (listener: (e: T) => void) => Disposable;
 
+/**
+ * A file attached to one message (S-25, core/context/attachments.ts).
+ * `name` is what the transcript records (`@src/checkout.ts`,
+ * `#ticket.md`); `text` is the ready-made block (path label + fenced
+ * content) that goes into the request.
+ */
+export interface Attachment {
+  name: string;
+  text: string;
+  /** Absolute path of the file read (for providers that attach by path). */
+  path?: string;
+}
+
 /** In-memory status of a live session (S-18). S-21 builds the full status machine on it. */
 export type SessionStatus = 'idle' | 'running' | 'error';
 
@@ -87,8 +100,12 @@ export interface AgentSession {
   /** `error` after a turn ended with an `error` event, until the next turn starts. */
   readonly status: SessionStatus;
   readonly events: EventSource<AgentEvent>;
-  /** Runs one turn. Resolves after its `done` or `error` event. */
-  send(prompt: string, attachments?: string[]): Promise<void>;
+  /**
+   * Runs one turn. Resolves after its `done` or `error` event. S-25:
+   * `attachments` are files the user mentioned (`@file`, `#context`), read
+   * host-side; their text goes into this turn's request only.
+   */
+  send(prompt: string, attachments?: readonly Attachment[]): Promise<void>;
   /** Answers a `permission` event. */
   respond(requestId: string, decision: PermissionDecision, feedback?: string): void;
   /** Stops the running turn; the turn then ends with `done { reason: 'aborted' }`. */

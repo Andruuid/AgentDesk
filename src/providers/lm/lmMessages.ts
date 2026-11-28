@@ -2,7 +2,8 @@
 // the message constructors are injected (`LmMessageFactory`), so this is
 // unit-tested in Node; lmProvider.ts passes vscode.LanguageModelChatMessage.
 
-import type { AgentErrorCode, HistoryTurn } from '../types';
+import { promptWithAttachments } from '../../core/context/attachments';
+import type { AgentErrorCode, Attachment, HistoryTurn } from '../types';
 
 /** One earlier exchange part kept in session memory (= a resumed HistoryTurn). */
 export type ChatTurn = HistoryTurn;
@@ -55,6 +56,17 @@ export function toLmMessages<M>(
   }
   out.push(factory.user(prompt));
   return out;
+}
+
+/**
+ * S-25: the user message of a request: the prompt, then one block per
+ * attached file (path label + fenced content, core/context/attachments.ts).
+ * vscode.lm has no attachment part, so the files travel as text in the
+ * same user message. The session keeps this text as the turn's history
+ * (the model saw it); the transcript records only the file names.
+ */
+export function requestPrompt(prompt: string, attachments?: readonly Attachment[]): string {
+  return promptWithAttachments(prompt, attachments);
 }
 
 export interface MappedLmError {
