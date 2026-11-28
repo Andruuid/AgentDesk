@@ -256,6 +256,11 @@
         "command": "agentdesk.openExternalSession",
         "title": "Show External Session",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.newSessionWith",
+        "title": "New Session with…",
+        "category": "AgentDesk"
       }
     ],
     "keybindings": [
@@ -447,6 +452,11 @@
           "command": "agentdesk.openInClaudeAgent",
           "when": "view == agentdesk.tree && viewItem == item && agentdesk.claudeAgentAvailable",
           "group": "1_open@2"
+        },
+        {
+          "command": "agentdesk.newSessionWith",
+          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
+          "group": "1_create@2"
         }
       ],
       "explorer/context": [

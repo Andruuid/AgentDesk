@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSession, ModelInfo } from '../../providers/types';
 import type { HostToWebview } from '../../shared/protocol/chat';
-import { chooseModel, findModel, ModelChoiceModule } from './modelChoice';
+import { favoritesFor, orderModels, readAgentSettings } from '../../core/settings/agentSettings';
+import { chooseModel, findModel, ModelChoiceModule, startPreference, toggleFavoriteList } from './modelChoice';
 
 const MODELS: ModelInfo[] = [
   { id: 'copilot-gpt-4o', label: 'GPT-4o', family: 'gpt-4o' },
@@ -104,5 +105,64 @@ describe('ModelChoiceModule', () => {
     const inbox = setup();
     inbox.module.onReady();
     expect(inbox.posts.at(-1)).toMatchObject({ canSetDefault: false });
+  });
+});
+
+describe('favourites and the start model precedence', () => {
+  const settings = readAgentSettings(
+    (k) =>
+      ({
+        defaultModels: { copilot: 'claude-sonnet', 'claude-code': 'opus' },
+        favoriteModels: ['copilot:copilot-claude-sonnet', 'claude-code:opus', 'copilot:gone'],
+      })[k],
+  );
+
+  it('orders the picker favourites first (user order), unknown favourites dropped', () => {
+    const { favorites, others } = orderModels(MODELS, favoritesFor(settings, 'copilot'));
+    expect(favorites.map((m) => m.id)).toEqual(['copilot-claude-sonnet']);
+    expect(others.map((m) => m.id)).toEqual(['copilot-gpt-4o']);
+  });
+
+  it('project defaultModel > agentdesk.defaultModels[provider] > provider default', () => {
+    const user = settings.defaultModels.copilot;
+    const withProject = startPreference('gpt-4o', user);
+    expect(chooseModel(MODELS, withProject.preferred, withProject.what).model).toBe('copilot-gpt-4o');
+    const withUser = startPreference(undefined, user);
+    expect(withUser.what).toBe('default model');
+    expect(chooseModel(MODELS, withUser.preferred, withUser.what).model).toBe('copilot-claude-sonnet');
+    const none = startPreference(' ', undefined);
+    expect(chooseModel(MODELS, none.preferred, none.what).model).toBe('copilot-gpt-4o');
+    const missing = startPreference(undefined, 'o9');
+    expect(chooseModel(MODELS, missing.preferred, missing.what).notice).toMatch(/^Your default model "o9"/);
+  });
+
+  it('the ★ toggle adds and removes <provider>:<model>, keeping other entries', () => {
+    const list = ['claude-code:opus', 42];
+    const added = toggleFavoriteList(list, 'copilot', 'gpt-4o');
+    expect(added).toEqual(['claude-code:opus', 42, 'copilot:gpt-4o']);
+    expect(toggleFavoriteList(added, 'copilot', 'gpt-4o')).toEqual(['claude-code:opus', 42]);
+  });
+
+  it('posts the favourites with the models and re-posts after a toggle', async () => {
+    const posts: HostToWebview[] = [];
+    let favs = ['copilot-claude-sonnet'];
+    const module = new ModelChoiceModule({
+      models: MODELS,
+      current: 'copilot-gpt-4o',
+      session: { setModel: vi.fn() } as unknown as AgentSession,
+      view: { post: (m) => posts.push(m), notice: () => undefined },
+      projectDefault: () => undefined,
+      writeProjectDefault: undefined,
+      recordModel: () => undefined,
+      favorites: () => favs,
+      toggleFavorite: async (m) => {
+        favs = [...favs, m];
+      },
+    });
+    module.onReady();
+    expect(posts.at(-1)).toMatchObject({ favorites: ['copilot-claude-sonnet'] });
+    module.onWebviewMessage({ type: 'toggleFavorite', model: 'copilot-gpt-4o' });
+    while (posts.length < 2) await new Promise((r) => setImmediate(r));
+    expect(posts.at(-1)).toMatchObject({ favorites: ['copilot-claude-sonnet', 'copilot-gpt-4o'] });
   });
 });

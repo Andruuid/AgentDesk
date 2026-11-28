@@ -160,3 +160,133 @@ describe('billing badge (S-37 AC4)', () => {
     expect(s.billing).toEqual({ route: 'anthropic', inferred: false });
   });
 });
+
+describe('provider switch', () => {
+  const providerSelect = () => container.querySelector<HTMLSelectElement>('select[aria-label="Provider"]');
+  const choices = [
+    { id: 'copilot' as const, label: 'Copilot', billing: 'copilot' as const, available: true },
+    {
+      id: 'claude-code' as const,
+      label: 'Claude Code',
+      billing: 'anthropic' as const,
+      available: false,
+      reason: 'The claude CLI is not signed in.',
+    },
+  ];
+
+  it('before the first message: a switch with billing; unavailable ones disabled with the reason', () => {
+    const onPickProvider = vi.fn();
+    render({
+      providers: { current: 'copilot', choices: [choices[0]!, { ...choices[1]!, available: true }], locked: false },
+      onPickProvider,
+    });
+    const select = providerSelect()!;
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      'Copilot · Copilot plan',
+      'Claude Code · Anthropic',
+    ]);
+    act(() => {
+      select.value = 'claude-code';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(onPickProvider).toHaveBeenCalledWith('claude-code');
+
+    render({ providers: { current: 'copilot', choices, locked: false } });
+    const off = providerSelect()!.options[1]!;
+    expect(off.disabled).toBe(true);
+    expect(off.title).toBe('The claude CLI is not signed in.');
+    expect(off.textContent).toContain('(not available)');
+  });
+
+  it('after the first message (locked) or read-only: label and badge only', () => {
+    render({
+      providers: { current: 'copilot', choices, locked: true },
+      billing: { route: 'copilot', inferred: false },
+    });
+    expect(providerSelect()).toBeNull();
+    expect(container.querySelector('.chat-provider')?.textContent).toBe('Copilot (VS Code LM)');
+    expect(container.querySelector('[data-testid="billing-badge"]')).not.toBeNull();
+    render({ providers: { current: 'copilot', choices, locked: false }, readOnly: true });
+    expect(providerSelect()).toBeNull();
+  });
+
+  it('the reducer stores the host state', () => {
+    const s = chatReducer(initialChatState, { type: 'providers', current: 'copilot', choices, locked: true });
+    expect(s.providers).toEqual({ current: 'copilot', choices, locked: true });
+  });
+});
+
+describe('favourites in the model picker', () => {
+  const models = {
+    options: [
+      { id: 'gpt-4o', label: 'GPT-4o' },
+      { id: 'sonnet', label: 'Claude Sonnet' },
+      { id: 'o3', label: 'o3' },
+    ],
+    current: 'gpt-4o',
+    canSetDefault: false,
+  };
+  const star = () => container.querySelector<HTMLButtonElement>('.chat-favorite');
+
+  it('favourites first in their own group, then all other models', () => {
+    render({ models: { ...models, favorites: ['o3', 'sonnet', 'gone'] } });
+    const groups = [...container.querySelectorAll('select[aria-label="Model"] optgroup')];
+    expect(groups.map((g) => g.getAttribute('label'))).toEqual(['Favourites', 'All models']);
+    expect([...groups[0]!.querySelectorAll('option')].map((o) => o.value)).toEqual(['o3', 'sonnet']);
+    expect([...groups[1]!.querySelectorAll('option')].map((o) => o.value)).toEqual(['gpt-4o']);
+  });
+
+  it('no favourites: one flat list; the star toggles the current model', () => {
+    const onToggleFavorite = vi.fn();
+    render({ models: { ...models, favorites: [] }, onToggleFavorite });
+    expect(container.querySelector('optgroup')).toBeNull();
+    expect(star()!.textContent).toBe('☆');
+    expect(star()!.getAttribute('aria-pressed')).toBe('false');
+    act(() => star()!.click());
+    expect(onToggleFavorite).toHaveBeenCalledWith('gpt-4o');
+    render({ models: { ...models, favorites: ['gpt-4o'] } });
+    expect(star()!.textContent).toBe('★');
+    expect(star()!.getAttribute('aria-pressed')).toBe('true');
+    render({ models });
+    expect(star()).toBeNull();
+  });
+});
+
+describe('reasoning effort slider', () => {
+  const slider = () => container.querySelector<HTMLInputElement>('input[aria-label="Reasoning effort"]');
+  const value = () => container.querySelector('[data-testid="effort-value"]')?.textContent;
+
+  it('shows the level name; moving it picks the level', () => {
+    const onPickEffort = vi.fn();
+    render({ effort: { effort: 'medium', available: true }, onPickEffort });
+    expect(slider()!.value).toBe('2');
+    expect(value()).toBe('medium');
+    act(() => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      set.call(slider(), '5');
+      slider()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onPickEffort).toHaveBeenCalledWith('max');
+  });
+
+  it('disabled with the reason as tooltip (vscode.lm); a note when the model lacks the level', () => {
+    render({
+      effort: { effort: 'default', available: false, reason: 'This provider has no reasoning effort setting.' },
+    });
+    expect(slider()!.disabled).toBe(true);
+    expect(container.querySelector<HTMLElement>('.chat-effort')!.title).toBe(
+      'This provider has no reasoning effort setting.',
+    );
+    render({ effort: { effort: 'max', available: true, note: 'GPT-5 has no "max" effort; "high" is sent.' } });
+    expect(container.querySelector('[data-testid="effort-note"]')?.textContent).toMatch(/"high" is sent/);
+    render({ effort: { effort: 'max', available: true }, readOnly: true });
+    expect(slider()).toBeNull();
+  });
+
+  it('the reducer shows a pick at once and takes the host state', () => {
+    let s = chatReducer(initialChatState, { type: 'effort', effort: 'low', available: true });
+    s = chatReducer(s, { type: 'effortPicked', effort: 'high' });
+    expect(s.effort).toEqual({ effort: 'high', available: true });
+    expect(chatReducer(initialChatState, { type: 'effortPicked', effort: 'high' }).effort).toBeUndefined();
+  });
+});

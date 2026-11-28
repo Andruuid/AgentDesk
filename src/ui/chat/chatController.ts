@@ -9,7 +9,10 @@
 // S-20), status (S-21), permissions (permissions.ts, S-22), files touched
 // (filesTouched.ts, S-23), vault safety (vaultSafety.ts, S-24), mentions
 // (mentions.ts, S-25: reads the files a `send` mentions before the turn);
-// later handoff (S-26), provider event mapping (S-35+).
+// later handoff (S-26), provider event mapping (S-35+). Provider switch
+// (providerChoice.ts) and reasoning effort (effortChoice.ts): before the
+// first message the panel can be handed to a new controller on another
+// provider (`detach`, then a controller with `attached: true` + `start()`).
 
 import type * as vscode from 'vscode';
 import { StreamBatcher } from '../../core/chat/streamBatcher';
@@ -74,6 +77,12 @@ export interface ChatControllerOptions {
   log: vscode.LogOutputChannel;
   /** Called on every webview `ready` (first load and reloads after the panel was hidden). */
   snapshot(): ChatSnapshot;
+  /**
+   * The panel's webview is already loaded (it was handed over from a
+   * detached controller): nothing is queued; call `start()` once the
+   * modules are registered.
+   */
+  attached?: boolean;
 }
 
 export class ChatController {
@@ -83,8 +92,10 @@ export class ChatController {
   /** Posts made before the webview's first `ready`. */
   private pending: HostToWebview[] | undefined = [];
   private disposed = false;
+  private readonly disposeListeners = new Set<() => void>();
 
   constructor(private readonly o: ChatControllerOptions) {
+    if (o.attached) this.pending = undefined;
     this.batcher = new StreamBatcher((events) => o.panel.post({ type: 'stream', events }));
     this.disposables.push(
       o.panel.onMessage((m) => this.handle(m)),
@@ -104,8 +115,23 @@ export class ChatController {
     return !this.o.session;
   }
 
+  /** Fires once when the controller ends: the panel closed, or the panel was handed on (`detach`). */
   get onDidDispose(): vscode.Event<void> {
-    return this.o.panel.onDidDispose;
+    return (listener: (e: void) => unknown, thisArgs?: unknown) => {
+      const fn = (): void => void listener.call(thisArgs);
+      this.disposeListeners.add(fn);
+      return { dispose: () => this.disposeListeners.delete(fn) };
+    };
+  }
+
+  /** The panel this controller drives (handed to the next controller by a provider switch). */
+  get panel(): ChatPanel {
+    return this.o.panel;
+  }
+
+  /** For an `attached` controller: sends `init` and lets the modules post their state. */
+  start(): void {
+    this.handle({ type: 'ready' });
   }
 
   register(module: ChatModule): void {
@@ -218,12 +244,31 @@ export class ChatController {
   }
 
   dispose(): void {
-    if (this.disposed) return;
+    if (!this.end()) return;
+    void this.o.session?.dispose();
+    this.o.panel.dispose();
+  }
+
+  /**
+   * Ends the controller and its session but keeps the panel open, so a new
+   * controller can take it over (provider switch before the first message).
+   */
+  async detach(): Promise<void> {
+    if (!this.end()) return;
+    await this.o.session
+      ?.dispose()
+      .catch((err: unknown) => this.o.log.warn(`Chat ${this.o.sessionId}: ${String(err)}`));
+  }
+
+  /** Ends modules, listeners and batching; false when already ended. The session is the caller's. */
+  private end(): boolean {
+    if (this.disposed) return false;
     this.disposed = true;
     this.batcher.dispose();
     for (const d of this.disposables.splice(0)) d.dispose();
     for (const m of this.modules.splice(0)) this.safe(() => m.dispose?.());
-    void this.o.session?.dispose();
-    this.o.panel.dispose();
+    for (const fn of [...this.disposeListeners]) this.safe(fn);
+    this.disposeListeners.clear();
+    return true;
   }
 }

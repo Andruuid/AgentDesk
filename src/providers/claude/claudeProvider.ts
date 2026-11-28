@@ -52,6 +52,7 @@ import type {
   AgentProvider,
   AgentSession,
   Attachment,
+  EffortLevel,
   HistoryTurn,
   ModelInfo,
   PermissionDecision,
@@ -299,6 +300,9 @@ export class ClaudeCodeSession implements AgentSession {
   private fellBack = false;
   private model: string | undefined;
   private modelChanged = false;
+  /** Reasoning effort (SDK `effort`); undefined = Claude Code's default. */
+  private effort: EffortLevel | undefined;
+  private effortChanged = false;
   private _status: SessionStatus = 'idle';
   private turn = 0;
   private ruled = 0;
@@ -314,6 +318,7 @@ export class ClaudeCodeSession implements AgentSession {
     this.replay = s.replay;
     this.notices = [...s.notices];
     this.model = s.opts.model;
+    this.effort = s.opts.effort;
     this.mapper = new ClaudeEventMapper(s.sessionId, s.resumed, s.opts.model);
     this.policy = new PathPolicy({ readRoots: [s.opts.cwd, ...s.opts.extraReadDirs], writeRoots: [s.opts.cwd] });
     this.permissions = new PermissionBroker({
@@ -356,7 +361,20 @@ export class ClaudeCodeSession implements AgentSession {
   }
 
   private async push(message: SDKUserMessage): Promise<void> {
-    const live = await this.ensureQuery();
+    let live = await this.ensureQuery();
+    if (this.effortChanged) {
+      this.effortChanged = false;
+      try {
+        // The flag-settings layer; null = the model's default effort.
+        await live.query.applyFlagSettings({ effortLevel: this.effort ?? null });
+      } catch (err) {
+        // Not applied live: a new query resumes the session with the `effort` option.
+        this.s.log?.warn(`Claude Code session ${this.sessionId}: changing the effort live failed: ${errText(err)}`);
+        this.closeQuery();
+        this.modelChanged = false;
+        live = await this.ensureQuery();
+      }
+    }
     if (this.modelChanged) {
       this.modelChanged = false;
       await live.query.setModel(sdkModel(this.model));
@@ -370,6 +388,13 @@ export class ClaudeCodeSession implements AgentSession {
     this.mapper.setModel(model);
     // A live query switches before the next message; a new query starts with it.
     this.modelChanged = !!this.live;
+  }
+
+  setEffort(effort: EffortLevel | undefined): void {
+    if (effort === this.effort) return;
+    this.effort = effort;
+    // A live query switches before the next message; a new query starts with it.
+    this.effortChanged = !!this.live;
   }
 
   respond(requestId: string, decision: PermissionDecision): void {
@@ -450,6 +475,7 @@ export class ClaudeCodeSession implements AgentSession {
       additionalDirectories: [...opts.extraReadDirs],
       pathToClaudeCodeExecutable: this.s.executable,
       ...(model ? { model } : {}),
+      ...(this.effort ? { effort: this.effort } : {}),
       ...(this.exists ? { resume: this._providerSessionId } : { sessionId: this._providerSessionId }),
       includePartialMessages: true,
       permissionMode: 'default',

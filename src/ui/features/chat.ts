@@ -27,6 +27,14 @@
 // user's `claude` CLI (Anthropic billing). Every session records its
 // billing route at creation; the header shows it, and a reopened session
 // whose provider would bill another route opens read-only.
+// Provider switch / model favourites / reasoning effort: "New Session
+// with…" picks the provider; until its first message a new session can
+// switch provider in the header (chat/providerChoice.ts: a session on the
+// other provider in the same place takes over the panel). The model picker
+// shows `agentdesk.favoriteModels` first; a new session's model is the
+// project's `defaultModel`, else `agentdesk.defaultModels[provider]`, else
+// the provider's default. The effort slider (chat/effortChoice.ts) starts
+// at `agentdesk.defaultReasoningEffort` (resume: the session's `effort`).
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -40,6 +48,14 @@ import {
   type SessionDocument,
 } from '../../core/session/sessionFile';
 import { historyFromTurns } from '../../core/session/transcript';
+import {
+  type AgentProviderId,
+  favoritesFor,
+  isProviderId,
+  readAgentSettings,
+  SETTING_KEYS,
+  type AgentSettings,
+} from '../../core/settings/agentSettings';
 import {
   inboxSessionsDir,
   itemSessionsDir,
@@ -57,7 +73,10 @@ import { updateProject } from '../../core/vault/vaultWriter';
 import type { AgentProvider, AgentSession, ModelInfo, ProviderId } from '../../providers/types';
 import { ChatController } from '../chat/chatController';
 import { ChatHeaderModule } from '../chat/chatHeaderInfo';
-import { chooseModel, ModelChoiceModule } from '../chat/modelChoice';
+import { chooseModel, ModelChoiceModule, startPreference, toggleFavoriteList } from '../chat/modelChoice';
+import { EffortChoiceModule, effortLevel, parseEffort } from '../chat/effortChoice';
+import { PROVIDER_NAMES, ProviderChoiceModule, providerChoices } from '../chat/providerChoice';
+import type { EffortChoice } from '../../shared/protocol/chat';
 import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext';
 import { LastEditorTracker } from '../chat/insertAtCursor';
 import { editClosedSession, historyItems, SessionPersistence } from '../chat/sessionPersistence';
@@ -83,6 +102,8 @@ import type { Feature, FeatureContext } from './index';
 import { EDIT_PROJECT_COMMAND } from './projects';
 
 export const NEW_SESSION_COMMAND = 'agentdesk.newSession';
+/** New Session on a provider picked from a QuickPick (available ones, with their billing). */
+export const NEW_SESSION_WITH_COMMAND = 'agentdesk.newSessionWith';
 
 /** S-26: New Session in an item by id; `fromHandoff` = seeded from its handoff.md (Continue). */
 export interface NewSessionRequest {
@@ -124,6 +145,10 @@ export const chatFeature: Feature = {
       vscode.commands.registerCommand(NEW_SESSION_COMMAND, (node?: AgentDeskNode | NewSessionRequest) =>
         newSession(s, node),
       ),
+      vscode.commands.registerCommand(NEW_SESSION_WITH_COMMAND, async (node?: AgentDeskNode | NewSessionRequest) => {
+        const id = await pickProviderId(s);
+        return id ? newSession(s, node, id) : undefined;
+      }),
       vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string, at?: { turn?: unknown }) =>
         openSession(s, arg, typeof at?.turn === 'number' && at.turn >= 0 ? Math.floor(at.turn) : undefined),
       ),
@@ -138,6 +163,38 @@ export const chatFeature: Feature = {
 export async function selectProvider(ctx: FeatureContext, registry: ProviderRegistry): Promise<ResolvedProvider> {
   if (isTestMode(ctx)) return { provider: registry.get('echo')! };
   return registry.resolve(vscode.workspace.getConfiguration('agentdesk').get('defaultProvider'));
+}
+
+function agentSettings(): AgentSettings {
+  const cfg = vscode.workspace.getConfiguration('agentdesk');
+  return readAgentSettings((key) => cfg.get(key));
+}
+
+/** QuickPick of the switchable providers; unavailable ones are listed with the reason and can't be picked. */
+async function pickProviderId(s: Services): Promise<AgentProviderId | 'test' | undefined> {
+  // Test mode always runs on echo: no pick.
+  if (isTestMode(s.ctx)) return 'test';
+  const choices = await providerChoices(s.registry);
+  const def = agentSettings().defaultProvider;
+  const items = choices.map((c) => ({
+    label: c.available ? c.label : `$(circle-slash) ${c.label}`,
+    description: [
+      c.billing === 'anthropic' ? 'Billed: Anthropic' : c.billing === 'copilot' ? 'Billed: Copilot plan' : '',
+      c.id === def ? '(default)' : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    detail: c.available ? undefined : c.reason,
+    id: c.id,
+    available: c.available,
+  }));
+  const picked = await vscode.window.showQuickPick(items, { title: 'AgentDesk: New Session with…' });
+  if (!picked) return undefined;
+  if (!picked.available) {
+    void vscode.window.showWarningMessage(`AgentDesk: ${picked.detail ?? `${picked.label} is not available.`}`);
+    return undefined;
+  }
+  return picked.id;
 }
 
 function isTestMode(ctx: FeatureContext): boolean {
@@ -177,7 +234,11 @@ async function listModels(ctx: FeatureContext, provider: AgentProvider): Promise
  * From an item node: in that item. From the Inbox node: in the Inbox. From
  * the palette: in the active work item (S-09), else the Inbox.
  */
-async function newSession(s: Services, node?: AgentDeskNode | NewSessionRequest): Promise<ChatController | undefined> {
+async function newSession(
+  s: Services,
+  node?: AgentDeskNode | NewSessionRequest,
+  providerId?: AgentProviderId | 'test',
+): Promise<ChatController | undefined> {
   const { ctx } = s;
   await ctx.catalog.ready();
   const request = node && 'itemId' in node && typeof node.itemId === 'string' ? node : undefined;
@@ -195,35 +256,22 @@ async function newSession(s: Services, node?: AgentDeskNode | NewSessionRequest)
   try {
     const place = await placeFor(ctx, item);
     if (!place) return undefined;
-    const { provider, notice } = await selectProvider(ctx, s.registry);
+    const resolved =
+      providerId && providerId !== 'test' ? await s.registry.pick(providerId) : await selectProvider(ctx, s.registry);
+    if (!resolved) throw new Error(`${PROVIDER_NAMES[providerId as AgentProviderId]} is not available.`);
+    const { provider, notice } = resolved;
     if (notice) ctx.log.info(notice);
-    const models = await listModels(ctx, provider);
-    const projectDefault = item && ctx.catalog.project(item.projectSlug)?.project?.defaultModel;
-    const choice = chooseModel(models, projectDefault, 'project default');
-    const session = await provider.startSession({
-      cwd: place.cwd,
-      extraReadDirs: place.extraReadDirs,
-      systemContext: place.systemContext,
-      model: choice.model,
-    });
-    const doc: SessionDocument = {
-      meta: newSessionMeta({ id: session.sessionId, provider: provider.id, workItem: item?.id, model: choice.model }),
-      turns: [],
-    };
-    const dir = item ? itemSessionsDir(item.dir) : inboxSessionsDir(ctx.vaultRoot());
-    const using = choice.model ? ` (${choice.model})` : '';
-    ctx.log.info(
-      `Chat session ${session.sessionId} started with provider "${provider.id}"${using} in ${item?.id ?? 'Inbox'}, cwd ${place.cwd}`,
-    );
+    const started = await startOn(s, item, place, provider, agentSettings().defaultReasoningEffort);
     const controller = openPanel(s, {
-      doc,
-      writer: new SessionFileWriter(dir, deps(ctx)),
-      session,
+      doc: started.doc,
+      writer: new SessionFileWriter(sessionsDirFor(ctx, item), deps(ctx)),
+      session: started.session,
       provider,
-      models,
+      models: started.models,
       cwd: place.cwd,
+      fresh: { item, place },
     });
-    for (const n of [notice, choice.notice, ...place.notices]) if (n) controller.notice('info', n);
+    for (const n of [notice, started.notice, ...place.notices]) if (n) controller.notice('info', n);
     if (request?.fromHandoff && item) {
       controller.notice(
         'info',
@@ -238,6 +286,87 @@ async function newSession(s: Services, node?: AgentDeskNode | NewSessionRequest)
     void vscode.window.showErrorMessage(`AgentDesk: could not start a session. ${message}`);
     return undefined;
   }
+}
+
+function sessionsDirFor(ctx: FeatureContext, item: ItemEntry | undefined): string {
+  return item ? itemSessionsDir(item.dir) : inboxSessionsDir(ctx.vaultRoot());
+}
+
+/** Starts a new session on `provider` in `place`: model by precedence, the given effort. */
+async function startOn(
+  s: Services,
+  item: ItemEntry | undefined,
+  place: SessionPlace,
+  provider: AgentProvider,
+  effort: EffortChoice,
+): Promise<{ session: AgentSession; doc: SessionDocument; models: ModelInfo[]; notice?: string }> {
+  const { ctx } = s;
+  const models = await listModels(ctx, provider);
+  const projectDefault = item && ctx.catalog.project(item.projectSlug)?.project?.defaultModel;
+  const userDefault = isProviderId(provider.id) ? agentSettings().defaultModels[provider.id] : undefined;
+  const pref = startPreference(projectDefault, userDefault);
+  const choice = chooseModel(models, pref.preferred, pref.what);
+  const level = effortLevel(effort);
+  const session = await provider.startSession({
+    cwd: place.cwd,
+    extraReadDirs: place.extraReadDirs,
+    systemContext: place.systemContext,
+    model: choice.model,
+    ...(level ? { effort: level } : {}),
+  });
+  const doc: SessionDocument = {
+    meta: newSessionMeta({ id: session.sessionId, provider: provider.id, workItem: item?.id, model: choice.model }),
+    turns: [],
+  };
+  if (level) doc.meta.effort = level;
+  const using = choice.model ? ` (${choice.model})` : '';
+  ctx.log.info(
+    `Chat session ${session.sessionId} started with provider "${provider.id}"${using}${level ? `, effort ${level}` : ''} in ${item?.id ?? 'Inbox'}, cwd ${place.cwd}`,
+  );
+  return { session, doc, models, ...(choice.notice ? { notice: choice.notice } : {}) };
+}
+
+/**
+ * The header's provider switch (before the first message): a session on
+ * `id` in the same place takes over the panel; the unused one is disposed.
+ */
+async function switchProvider(
+  s: Services,
+  old: ChatController,
+  oldDoc: SessionDocument,
+  fresh: FreshSession,
+  id: AgentProviderId,
+  stillOpen: () => boolean,
+): Promise<void> {
+  const { ctx } = s;
+  const picked = await s.registry.pick(id);
+  if (!picked) throw new Error(s.registry.get(id)?.unavailableReason?.() ?? 'it is not available.');
+  const effort = oldDoc.meta.effort ? parseEffort(oldDoc.meta.effort) : agentSettings().defaultReasoningEffort;
+  const started = await startOn(s, fresh.item, fresh.place, picked.provider, effort);
+  if (!stillOpen()) {
+    // A message was sent meanwhile (or the panel closed): the session stays where it is.
+    await started.session.dispose();
+    return;
+  }
+  if (oldDoc.meta.titleSource === 'manual') {
+    started.doc.meta.title = oldDoc.meta.title;
+    started.doc.meta.titleSource = 'manual';
+  }
+  const panel = old.panel;
+  ctx.log.info(`Chat session ${oldDoc.meta.id} (${oldDoc.meta.provider}) replaced by ${started.doc.meta.id} on ${id}.`);
+  await old.detach();
+  const controller = openPanel(s, {
+    doc: started.doc,
+    writer: new SessionFileWriter(sessionsDirFor(ctx, fresh.item), deps(ctx)),
+    session: started.session,
+    provider: picked.provider,
+    models: started.models,
+    cwd: fresh.place.cwd,
+    fresh,
+    panel,
+  });
+  controller.notice('info', `This session now runs on ${picked.provider.label}.`);
+  for (const n of [picked.notice, started.notice]) if (n) controller.notice('info', n);
 }
 
 /** S-34: `turn` (a search hit's transcript turn) is scrolled into view and highlighted, also in an open panel. */
@@ -326,11 +455,13 @@ async function openSession(
         ? chooseModel(models, meta.model, 'session')
         : chooseModel(models, projectDefault, 'project default');
       if (choice.notice) notices.push(choice.notice);
+      const level = effortLevel(parseEffort(meta.effort));
       session = await provider.resumeSession(meta.id, {
         cwd: place.cwd,
         extraReadDirs: place.extraReadDirs,
         systemContext: place.systemContext,
         model: choice.model,
+        ...(level ? { effort: level } : {}),
         history: historyFromTurns(parsed.turns),
         ...(meta.providerSessionId ? { providerSessionId: meta.providerSessionId } : {}),
       });
@@ -357,6 +488,10 @@ function openPanel(
     models?: readonly ModelInfo[];
     /** The session's working folder (files touched are stored relative to it). */
     cwd?: string;
+    /** A new session (not reopened): its provider can still be switched. */
+    fresh?: FreshSession;
+    /** Reuse this (already loaded) panel instead of opening one: provider switch. */
+    panel?: ChatPanel;
   },
 ): ChatController {
   const { ctx } = s;
@@ -365,8 +500,11 @@ function openPanel(
   if (session?.providerSessionId && doc.meta.providerSessionId !== session.providerSessionId) {
     doc.meta.providerSessionId = session.providerSessionId;
   }
-  const panel = ChatPanel.create({ extension: ctx.extension, log: ctx.log, editors: s.editors, title: doc.meta.title });
+  const panel =
+    o.panel ?? ChatPanel.create({ extension: ctx.extension, log: ctx.log, editors: s.editors, title: doc.meta.title });
+  if (o.panel) panel.setTitle(doc.meta.title);
   const controller = new ChatController({
+    attached: !!o.panel,
     panel,
     session,
     sessionId: doc.meta.id,
@@ -398,7 +536,38 @@ function openPanel(
   });
   controller.register(filesTouched);
   if (session) {
-    controller.register(modelChoice(ctx, doc, session, o.models ?? [], controller));
+    controller.register(
+      new ProviderChoiceModule({
+        current: provider?.id ?? doc.meta.provider,
+        choices: () => providerChoices(s.registry),
+        switchTo:
+          o.fresh && !isTestMode(ctx)
+            ? (id, stillOpen) => switchProvider(s, controller, doc, o.fresh!, id, stillOpen)
+            : undefined,
+        hasTurns: () => doc.turns.length > 0,
+        view: controller,
+      }),
+    );
+    const models = modelChoice(ctx, doc, session, o.models ?? [], controller, provider?.id);
+    controller.register(models);
+    const favouritesChanged = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration(`agentdesk.${SETTING_KEYS.favoriteModels}`)) models.refresh();
+    });
+    controller.onDidDispose(() => favouritesChanged.dispose());
+    controller.register(
+      new EffortChoiceModule({
+        session,
+        models: o.models ?? [],
+        initial: parseEffort(doc.meta.effort),
+        currentModel: () => doc.meta.model,
+        view: controller,
+        record: (effort) => {
+          const level = effortLevel(effort);
+          if (level) doc.meta.effort = level;
+          else delete doc.meta.effort;
+        },
+      }),
+    );
     const persistence = new SessionPersistence(
       doc,
       o.writer,
@@ -502,7 +671,14 @@ function openPanel(
     controller.onDidDispose(() => registration.dispose());
   }
   controller.onDidDispose(() => s.controllers.delete(controller));
+  if (o.panel) controller.start();
   return controller;
+}
+
+/** Where a new session runs, kept so a provider switch can start the replacement in the same place. */
+interface FreshSession {
+  readonly item: ItemEntry | undefined;
+  readonly place: SessionPlace;
 }
 
 /** A cancellable progress notification; cancelling aborts the signal (S-26 Wrap Up). */
@@ -525,7 +701,9 @@ function modelChoice(
   session: AgentSession,
   models: readonly ModelInfo[],
   controller: ChatController,
+  providerId: string | undefined,
 ): ModelChoiceModule {
+  const favProvider = isProviderId(providerId) ? providerId : undefined;
   const slug = (): string | undefined =>
     doc.meta.workItem ? ctx.catalog.item(doc.meta.workItem)?.projectSlug : undefined;
   return new ModelChoiceModule({
@@ -549,6 +727,18 @@ function modelChoice(
     recordModel: (model) => {
       doc.meta.model = model;
     },
+    ...(favProvider
+      ? {
+          favorites: () => favoritesFor(agentSettings(), favProvider),
+          // User settings only (ConfigurationTarget.Global), never a workspace's settings file.
+          toggleFavorite: async (model: string) => {
+            const cfg = vscode.workspace.getConfiguration('agentdesk');
+            const current = cfg.inspect<unknown>(SETTING_KEYS.favoriteModels)?.globalValue;
+            const next = toggleFavoriteList(Array.isArray(current) ? current : [], favProvider, model);
+            await cfg.update(SETTING_KEYS.favoriteModels, next, vscode.ConfigurationTarget.Global);
+          },
+        }
+      : {}),
   });
 }
 

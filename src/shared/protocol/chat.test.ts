@@ -164,3 +164,22 @@ describe('chat protocol: mentions (S-25)', () => {
     ).toBe(true);
   });
 });
+
+describe('provider switch, favourites and effort messages', () => {
+  it('accepts setProvider / setEffort / toggleFavorite and rejects unknown values', () => {
+    expect(parseWebviewMessage({ type: 'setProvider', provider: 'claude-code' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'setProvider', provider: 'echo' }).ok).toBe(false);
+    expect(parseWebviewMessage({ type: 'setEffort', effort: 'xhigh' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'setEffort', effort: 'ultra' }).ok).toBe(false);
+    expect(parseWebviewMessage({ type: 'toggleFavorite', model: 'opus' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'toggleFavorite', model: 'opus', extra: 1 }).ok).toBe(false);
+  });
+
+  it('accepts providers, effort and models with favourites', () => {
+    const choice = { id: 'copilot', label: 'Copilot', billing: 'copilot', available: false, reason: 'not signed in' };
+    expect(parseHostMessage({ type: 'providers', current: 'copilot', choices: [choice], locked: false }).ok).toBe(true);
+    expect(parseHostMessage({ type: 'effort', effort: 'default', available: false, reason: 'no' }).ok).toBe(true);
+    expect(parseHostMessage({ type: 'effort', effort: 'max', available: true, note: 'n' }).ok).toBe(true);
+    expect(parseHostMessage({ type: 'models', models: [], canSetDefault: false, favorites: ['a'] }).ok).toBe(true);
+  });
+});

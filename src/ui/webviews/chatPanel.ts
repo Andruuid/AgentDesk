@@ -27,7 +27,10 @@ export type SessionMessage = Extract<
       | 'openFileTouched'
       | 'vaultCopyAction'
       | 'mentionQuery'
-      | 'wrapUp';
+      | 'wrapUp'
+      | 'setProvider'
+      | 'setEffort'
+      | 'toggleFavorite';
   }
 >;
 

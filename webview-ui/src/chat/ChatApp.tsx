@@ -85,6 +85,14 @@ export function ChatApp({ post }: ChatAppProps) {
           onMakeDefault={(model) => post({ type: 'setDefaultModel', model })}
           wrapUp={state.wrapUp}
           onWrapUp={() => post({ type: 'wrapUp' })}
+          providers={state.providers}
+          onPickProvider={(provider) => post({ type: 'setProvider', provider })}
+          onToggleFavorite={(model) => post({ type: 'toggleFavorite', model })}
+          effort={state.effort}
+          onPickEffort={(effort) => {
+            dispatch({ type: 'effortPicked', effort });
+            post({ type: 'setEffort', effort });
+          }}
         />
         <main className="chat-messages" aria-live="polite" ref={listRef}>
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}

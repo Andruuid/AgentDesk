@@ -60,6 +60,15 @@ export class ScriptedQuery {
     this.models.push(model);
   }
 
+  /** Settings sent with `applyFlagSettings` (effort changes); `rejectFlags` makes it fail. */
+  flags: Record<string, unknown>[] = [];
+  rejectFlags = false;
+
+  async applyFlagSettings(settings: Record<string, unknown>) {
+    if (this.rejectFlags) throw new Error('flag settings refused');
+    this.flags.push(settings);
+  }
+
   [Symbol.asyncIterator]() {
     return this.it;
   }

@@ -8,7 +8,12 @@
 //   `session.setModel`; the next message uses it and the provider's
 //   `session` event records it in the front-matter (`model`). "Make project
 //   default" writes `defaultModel` to project.md.
+// - Favourites (agentSettings.ts `favoriteModels`): posted with the models
+//   (the picker shows them first); ★ toggles the current model.
+// - `startPreference`: a new session's model, by precedence project
+//   `defaultModel` > `agentdesk.defaultModels[provider]` > provider default.
 
+import { type AgentProviderId, formatFavorite, parseFavorite } from '../../core/settings/agentSettings';
 import type { AgentEvent, AgentSession, ModelInfo } from '../../providers/types';
 import type { HostToWebview } from '../../shared/protocol/chat';
 import type { ChatModule, ModuleMessage } from './chatController';
@@ -18,6 +23,30 @@ export function findModel(models: readonly ModelInfo[], wanted: string | undefin
   const w = wanted?.trim().toLowerCase();
   if (!w) return undefined;
   return models.find((m) => m.id.toLowerCase() === w) ?? models.find((m) => m.family?.toLowerCase() === w);
+}
+
+/**
+ * `agentdesk.favoriteModels` (user value) with `<provider>:<model>` added,
+ * or removed when it is there. Entries that don't parse are kept as they are.
+ */
+export function toggleFavoriteList(list: readonly unknown[], provider: AgentProviderId, model: string): unknown[] {
+  const key = formatFavorite({ provider, model });
+  const same = (x: unknown): boolean => {
+    const f = parseFavorite(x);
+    return !!f && formatFavorite(f) === key;
+  };
+  return list.some(same) ? list.filter((x) => !same(x)) : [...list, key];
+}
+
+export type PreferenceSource = 'project default' | 'default model' | 'session';
+
+/** Which model a new session prefers: the project's `defaultModel`, else the user's default for the provider. */
+export function startPreference(
+  projectDefault: string | undefined,
+  userDefault: string | undefined,
+): { preferred: string | undefined; what: PreferenceSource } {
+  if (projectDefault?.trim()) return { preferred: projectDefault, what: 'project default' };
+  return { preferred: userDefault?.trim() || undefined, what: 'default model' };
 }
 
 export interface ModelChoice {
@@ -33,14 +62,19 @@ export interface ModelChoice {
 export function chooseModel(
   models: readonly ModelInfo[],
   preferred: string | undefined,
-  what: 'project default' | 'session',
+  what: PreferenceSource,
 ): ModelChoice {
   if (!preferred?.trim()) return { model: models[0]?.id };
   if (!models.length) return { model: preferred.trim() };
   const found = findModel(models, preferred);
   if (found) return { model: found.id };
   const fallback = models[0]!;
-  const whose = what === 'session' ? 'The model of this session' : "The project's default model";
+  const whose =
+    what === 'session'
+      ? 'The model of this session'
+      : what === 'default model'
+        ? 'Your default model'
+        : "The project's default model";
   return {
     model: fallback.id,
     notice: `${whose} "${preferred}" is not available; using ${fallback.label}.`,
@@ -64,6 +98,10 @@ export interface ModelChoiceOptions {
   writeProjectDefault: ((model: string) => Promise<void>) | undefined;
   /** Records the picked model in the session front-matter (saved at the next turn end). */
   recordModel(model: string): void;
+  /** Favourite model ids of this provider, in the user's order (read on each post). */
+  favorites?(): readonly string[];
+  /** Adds `model` to the favourites, or removes it (user settings). */
+  toggleFavorite?(model: string): Promise<void>;
 }
 
 export class ModelChoiceModule implements ChatModule {
@@ -96,6 +134,24 @@ export class ModelChoiceModule implements ChatModule {
   onWebviewMessage(msg: ModuleMessage): void {
     if (msg.type === 'setModel') this.pick(msg.model);
     else if (msg.type === 'setDefaultModel') void this.makeDefault(msg.model);
+    else if (msg.type === 'toggleFavorite') void this.toggleFavorite(msg.model);
+  }
+
+  /** Re-posts the picker (e.g. the favourites changed in the settings). */
+  refresh(): void {
+    this.postModels();
+  }
+
+  private async toggleFavorite(model: string): Promise<void> {
+    const toggle = this.o.toggleFavorite;
+    if (!toggle) return;
+    try {
+      await toggle(model);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.o.view.notice('error', `The favourite models were not changed: ${message}`);
+    }
+    this.postModels();
   }
 
   private pick(model: string): void {
@@ -140,6 +196,7 @@ export class ModelChoiceModule implements ChatModule {
       ...(this.current ? { current: this.current } : {}),
       ...(def ? { projectDefault: findModel(this.o.models, def)?.id ?? def } : {}),
       canSetDefault: this.o.writeProjectDefault !== undefined && this.o.models.length > 0,
+      ...(this.o.favorites ? { favorites: [...this.o.favorites()] } : {}),
     });
   }
 }

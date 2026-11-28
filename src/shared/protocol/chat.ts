@@ -19,6 +19,12 @@ const permissionDecision = z.enum(['allow', 'allowAlways', 'deny']);
 /** Most files attached to one message (S-25). */
 export const MAX_MENTIONS = 20;
 const mentionKind = z.enum(['file', 'context']);
+/** The header's reasoning effort slider, lowest to highest; `default` = the provider decides. */
+export const EFFORT_CHOICES = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type EffortChoice = (typeof EFFORT_CHOICES)[number];
+const effortChoice = z.enum(EFFORT_CHOICES);
+/** Providers a new session can switch between (registry ids, no test double). */
+const switchableProvider = z.enum(['copilot', 'claude-code']);
 
 /**
  * A chosen `@file` (path relative to the session cwd) or `#context` file
@@ -86,6 +92,12 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   }),
   /** "Wrap Up" in the header (S-26): summary into the session and the item's handoff.md. */
   z.strictObject({ type: z.literal('wrapUp') }),
+  /** Provider switch in the header: only before the first message. */
+  z.strictObject({ type: z.literal('setProvider'), provider: switchableProvider }),
+  /** Reasoning effort slider: applies from the next message. */
+  z.strictObject({ type: z.literal('setEffort'), effort: effortChoice }),
+  /** ★ next to the model picker: adds / removes the model from `agentdesk.favoriteModels`. */
+  z.strictObject({ type: z.literal('toggleFavorite'), model: z.string().min(1).max(MAX_ID) }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -254,6 +266,17 @@ export type BillingView = z.infer<typeof billingSchema>;
 export const modelOptionSchema = z.strictObject({ id: z.string(), label: z.string() });
 export type ModelOption = z.infer<typeof modelOptionSchema>;
 
+/** One entry of the header's provider switch. */
+export const providerChoiceSchema = z.strictObject({
+  id: switchableProvider,
+  label: z.string(),
+  billing: z.enum(['copilot', 'anthropic']).optional(),
+  available: z.boolean(),
+  /** Why it is not available (tooltip). */
+  reason: z.string().optional(),
+});
+export type ProviderChoiceView = z.infer<typeof providerChoiceSchema>;
+
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('init'),
@@ -287,6 +310,31 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     current: z.string().optional(),
     projectDefault: z.string().optional(),
     canSetDefault: z.boolean(),
+    /** Ids of the favourite models of this provider, in the user's order (shown first). */
+    favorites: z.array(z.string()).max(500).optional(),
+  }),
+  /**
+   * The provider switch. `locked` once the session had a message (a session
+   * never switches billing route): then only label and badge are shown.
+   * `choices` empty = no switch (test provider, reopened session).
+   */
+  z.strictObject({
+    type: z.literal('providers'),
+    current: z.string(),
+    choices: z.array(providerChoiceSchema).max(10),
+    locked: z.boolean(),
+  }),
+  /**
+   * The reasoning effort slider. `available` false = the provider has no
+   * effort setting (`reason` is the tooltip); `note` e.g. "this model has
+   * no reasoning effort; none is sent".
+   */
+  z.strictObject({
+    type: z.literal('effort'),
+    effort: effortChoice,
+    available: z.boolean(),
+    reason: z.string().optional(),
+    note: z.string().optional(),
   }),
   /** Files touched by the session so far, first-touched order (S-23); re-sent whole on every change. */
   z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
