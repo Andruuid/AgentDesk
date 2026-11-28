@@ -68,20 +68,41 @@ export async function atomicWrite(
   const tmp = atomicTempPath(target);
   try {
     await fs.writeNew(tmp, data);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.rename(tmp, target);
-        return;
-      } catch (err) {
-        const delay = delays[attempt];
-        if (delay === undefined || !RETRYABLE.has(errorCode(err))) throw err;
-        await sleep(delay);
-      }
-    }
+    await renameWithRetry(tmp, target, { fs, retryDelaysMs: delays, sleep });
   } catch (err) {
     await fs.remove(tmp).catch(() => undefined);
     throw err;
   }
+}
+
+/**
+ * `rename` retried with backoff while it fails with EPERM/EBUSY/EACCES (a
+ * Windows handle held by an indexer, antivirus or editor). S-15 uses it for
+ * archive folder moves. Throws the last error when the retries run out.
+ */
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  options: Pick<AtomicWriteOptions, 'fs' | 'retryDelaysMs' | 'sleep'> = {},
+): Promise<void> {
+  const fs = options.fs ?? nodeAtomicFs;
+  const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS;
+  const sleep = options.sleep ?? defaultSleep;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (err) {
+      const delay = delays[attempt];
+      if (delay === undefined || !isRetryableFsError(err)) throw err;
+      await sleep(delay);
+    }
+  }
+}
+
+/** True for the error codes a Windows handle held by another process produces. */
+export function isRetryableFsError(err: unknown): boolean {
+  return RETRYABLE.has(errorCode(err));
 }
 
 function errorCode(err: unknown): string {
