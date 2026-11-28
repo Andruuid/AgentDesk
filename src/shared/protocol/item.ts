@@ -1,0 +1,110 @@
+// Work item detail panel protocol (S-12): the typed crossing between the
+// extension (src/ui/webviews/itemPanel.ts) and the item webview
+// (webview-ui/src/item). Separate from chat.ts and board.ts. Both sides
+// validate what they receive. No vscode import.
+//
+// The host pushes a whole ItemView whenever the item, its sessions, its
+// files (item.md body, context/, handoff.md) or the live status change.
+// The view has one field per panel section, so later slices append:
+// S-13 context-file actions and pins, S-14 drop, S-26 handoff / Continue /
+// files touched.
+
+import { z } from 'zod';
+
+const id = z.string().min(1).max(500);
+const hex = z.string().regex(/^#[0-9a-fA-F]{3,8}$/);
+/** Absolute path of a session file of this item (the host checks it belongs to the item). */
+const filePath = z.string().min(1).max(4096);
+
+// ---- model -------------------------------------------------------------------
+
+export const itemLabelSchema = z.strictObject({ name: z.string(), color: hex.optional() });
+
+export const itemContextFileSchema = z.strictObject({
+  /** File name inside `context/`. */
+  name: z.string(),
+  /** Size in bytes. */
+  size: z.number().int().nonnegative(),
+});
+export type ItemContextFile = z.infer<typeof itemContextFileSchema>;
+
+export const itemSessionSchema = z.strictObject({
+  file: filePath,
+  title: z.string(),
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  /** Front-matter `status` (idle, done, error, …). */
+  status: z.string(),
+  /** ISO timestamp of the last update. */
+  updated: z.string(),
+  /** Live status from any window (S-21); absent when idle. */
+  live: z.enum(['running', 'needs-input']).optional(),
+});
+export type ItemSession = z.infer<typeof itemSessionSchema>;
+
+export const itemViewSchema = z.strictObject({
+  /** Item id `<projectSlug>/<folder>`. */
+  id,
+  projectName: z.string(),
+  /** Project color (hex for the current theme kind). */
+  color: hex.optional(),
+  key: z.string().optional(),
+  title: z.string(),
+  phase: z.string().optional(),
+  labels: z.array(itemLabelSchema),
+  archived: z.boolean(),
+  /** Why `item.md` could not be read cleanly (invalid front-matter etc.). */
+  warning: z.string().optional(),
+  // ---- sections (one field each) ----
+  /** Markdown body of `item.md` (rendered with html: false). */
+  notes: z.string(),
+  branch: z.string().optional(),
+  worktree: z.string().optional(),
+  /** Files directly inside `context/`, sorted by name. */
+  contextFiles: z.array(itemContextFileSchema),
+  /** Non-archived sessions, newest first. */
+  sessions: z.array(itemSessionSchema),
+  /** Markdown of `handoff.md`; absent when there is none ("No handoff yet"). */
+  handoff: z.string().optional(),
+});
+export type ItemView = z.infer<typeof itemViewSchema>;
+
+// ---- webview → extension ----------------------------------------------------
+
+export const itemWebviewToHostSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('ready') }),
+  /** Session row clicked: open it in the chat panel. */
+  z.strictObject({ type: z.literal('openSession'), file: filePath }),
+  /** "Edit Notes": open `item.md` in a text editor. */
+  z.strictObject({ type: z.literal('editNotes') }),
+  /** Code block toolbar in the rendered notes (same as chat). */
+  z.strictObject({ type: z.literal('copyCode'), code: z.string() }),
+  z.strictObject({ type: z.literal('insertCode'), code: z.string() }),
+]);
+export type ItemWebviewToHost = z.infer<typeof itemWebviewToHostSchema>;
+
+// ---- extension → webview ----------------------------------------------------
+
+export const itemHostToWebviewSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('view'), view: itemViewSchema }),
+  /** The work item is no longer in the vault (deleted, moved). */
+  z.strictObject({ type: z.literal('gone') }),
+]);
+export type ItemHostToWebview = z.infer<typeof itemHostToWebviewSchema>;
+
+// ---- guards ------------------------------------------------------------------
+
+export type ParseResult<T> = { ok: true; message: T } | { ok: false; error: string };
+
+function guard<T>(schema: z.ZodType<T>, raw: unknown): ParseResult<T> {
+  const r = schema.safeParse(raw);
+  return r.success ? { ok: true, message: r.data } : { ok: false, error: z.prettifyError(r.error) };
+}
+
+/** Validates a message from the item webview. Never throws. */
+export const parseItemWebviewMessage = (raw: unknown): ParseResult<ItemWebviewToHost> =>
+  guard(itemWebviewToHostSchema, raw);
+
+/** Validates a message from the extension, inside the item webview. Never throws. */
+export const parseItemHostMessage = (raw: unknown): ParseResult<ItemHostToWebview> =>
+  guard(itemHostToWebviewSchema, raw);

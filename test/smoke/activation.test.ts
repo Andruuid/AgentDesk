@@ -37,6 +37,7 @@ describe('AgentDesk activation', () => {
       'agentdesk.clearActiveItem',
       'agentdesk.pickActiveItem',
       'agentdesk.openBoard',
+      'agentdesk.openItem',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

@@ -18,6 +18,7 @@ import { AgentDeskTree } from '../tree/agentDeskTree';
 import { boardFeature } from './board';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
+import { itemPanelFeature } from './itemPanel';
 import { itemsFeature } from './items';
 import { labelsFeature } from './labels';
 import { projectsFeature } from './projects';
@@ -93,6 +94,7 @@ const FEATURES: readonly Feature[] = [
   labelsFeature,
   statusBarFeature,
   boardFeature,
+  itemPanelFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

@@ -1,0 +1,232 @@
+// Work item detail panel (S-12). The host pushes a whole ItemView; the
+// panel renders one component per section, so later slices append
+// sections or actions without reshaping the rest: S-13 context-file
+// actions and pins (ContextSection), S-14 drop zone, S-26 handoff /
+// Continue / files touched (HandoffSection, a new section).
+//
+// Notes and handoff render with the chat's markdown renderer (markdown-it,
+// html: false). Its code-block toolbar posts chat messages through
+// PostContext; they are mapped to this panel's protocol here.
+
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import type { WebviewToHost as ChatWebviewToHost } from '../../../src/shared/protocol/chat';
+import {
+  type ItemContextFile,
+  type ItemSession,
+  type ItemView,
+  type ItemWebviewToHost,
+  parseItemHostMessage,
+} from '../../../src/shared/protocol/item';
+import { PostContext } from '../chat/CodeBlock';
+import { Markdown } from '../chat/Markdown';
+
+export interface ItemAppProps {
+  post(message: ItemWebviewToHost): void;
+}
+
+type State = { kind: 'loading' } | { kind: 'view'; view: ItemView } | { kind: 'gone' };
+
+export function ItemApp({ post }: ItemAppProps) {
+  const [state, setState] = useState<State>({ kind: 'loading' });
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<unknown>): void => {
+      const parsed = parseItemHostMessage(event.data);
+      if (!parsed.ok) {
+        console.warn('AgentDesk item panel: ignored a malformed message', parsed.error);
+        return;
+      }
+      const msg = parsed.message;
+      setState(msg.type === 'view' ? { kind: 'view', view: msg.view } : { kind: 'gone' });
+    };
+    window.addEventListener('message', onMessage);
+    post({ type: 'ready' });
+    return () => window.removeEventListener('message', onMessage);
+  }, [post]);
+
+  const codePost = useCallback(
+    (m: ChatWebviewToHost) => {
+      if (m.type === 'copyCode' || m.type === 'insertCode') post({ type: m.type, code: m.code });
+    },
+    [post],
+  );
+
+  if (state.kind === 'loading') return <div className="item-empty">Loading…</div>;
+  if (state.kind === 'gone') {
+    return <div className="item-empty">This work item is no longer in the vault.</div>;
+  }
+  const { view } = state;
+  return (
+    <PostContext.Provider value={codePost}>
+      <div className="item">
+        <ItemHeader view={view} />
+        <NotesSection notes={view.notes} onEdit={() => post({ type: 'editNotes' })} />
+        <BranchSection branch={view.branch} worktree={view.worktree} />
+        <ContextSection files={view.contextFiles} />
+        <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
+        <HandoffSection handoff={view.handoff} />
+      </div>
+    </PostContext.Provider>
+  );
+}
+
+export function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+  const id = `section-${title.toLowerCase().replace(/\W+/g, '-')}`;
+  return (
+    <section className="item-section" aria-labelledby={id}>
+      <div className="section-head">
+        <h2 id={id}>{title}</h2>
+        {actions && <div className="section-actions">{actions}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function ItemHeader({ view }: { view: ItemView }) {
+  return (
+    // Project color from the model (theme-kind hex), set through CSSOM, which the CSP allows.
+    <header className="item-header" style={view.color ? { borderLeftColor: view.color } : undefined}>
+      <div className="item-title-line">
+        {view.key && <span className="item-key">{view.key}</span>}
+        <h1 className="item-title">{view.title}</h1>
+      </div>
+      <div className="item-meta">
+        <span className="item-project">{view.projectName}</span>
+        {view.phase && <span className="item-phase">{view.phase}</span>}
+        {view.archived && <span className="item-phase">Archived</span>}
+        {view.labels.map((l) => (
+          <span
+            key={l.name}
+            className="item-label"
+            style={l.color ? { borderColor: l.color, color: l.color } : undefined}
+          >
+            {l.name}
+          </span>
+        ))}
+      </div>
+      {view.warning && <div className="item-warning">item.md: {view.warning}</div>}
+    </header>
+  );
+}
+
+function NotesSection({ notes, onEdit }: { notes: string; onEdit(): void }) {
+  return (
+    <Section
+      title="Notes"
+      actions={
+        <button type="button" onClick={onEdit}>
+          Edit Notes
+        </button>
+      }
+    >
+      {notes.trim() ? <Markdown text={notes} /> : <p className="item-none">No notes yet.</p>}
+    </Section>
+  );
+}
+
+function BranchSection({ branch, worktree }: { branch?: string; worktree?: string }) {
+  return (
+    <Section title="Branch">
+      {branch || worktree ? (
+        <dl className="item-fields">
+          {branch && (
+            <>
+              <dt>Branch</dt>
+              <dd className="mono">{branch}</dd>
+            </>
+          )}
+          {worktree && (
+            <>
+              <dt>Worktree</dt>
+              <dd className="mono">{worktree}</dd>
+            </>
+          )}
+        </dl>
+      ) : (
+        <p className="item-none">No branch or worktree.</p>
+      )}
+    </Section>
+  );
+}
+
+export function ContextSection({ files }: { files: readonly ItemContextFile[] }) {
+  return (
+    <Section title="Context Files">
+      {files.length ? (
+        <ul className="item-list">
+          {files.map((f) => (
+            <li key={f.name} className="item-row">
+              <span className="row-main">{f.name}</span>
+              <span className="row-side">{formatSize(f.size)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="item-none">No context files.</p>
+      )}
+    </Section>
+  );
+}
+
+const LIVE_TEXT = { running: 'Running', 'needs-input': 'Needs input' } as const;
+
+function SessionsSection({ sessions, onOpen }: { sessions: readonly ItemSession[]; onOpen(file: string): void }) {
+  return (
+    <Section title="Sessions">
+      {sessions.length ? (
+        <ul className="item-list">
+          {sessions.map((s) => (
+            <li key={s.file}>
+              <button type="button" className="item-row session-row" onClick={() => onOpen(s.file)} title={s.file}>
+                <span className="row-main">
+                  {s.live && (
+                    <span
+                      className={`live-dot live-${s.live}`}
+                      role="img"
+                      aria-label={LIVE_TEXT[s.live]}
+                      title={LIVE_TEXT[s.live]}
+                    />
+                  )}
+                  {s.title}
+                </span>
+                <span className="row-side">
+                  {[s.provider ?? 'unknown provider', s.status, formatDate(s.updated)].filter(Boolean).join(' · ')}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="item-none">No sessions yet.</p>
+      )}
+    </Section>
+  );
+}
+
+function HandoffSection({ handoff }: { handoff?: string }) {
+  return (
+    <Section title="Handoff">
+      {handoff?.trim() ? <Markdown text={handoff} /> : <p className="item-none">No handoff yet</p>}
+    </Section>
+  );
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let v = bytes / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : dateFormat.format(d);
+}

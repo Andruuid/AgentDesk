@@ -44,7 +44,7 @@ export interface BoardPanelOptions {
   phases(): readonly Phase[];
   /** Applies this window's own write to the catalog right away (the watcher would catch it too). */
   itemChanged(file: string): Promise<void>;
-  /** Card click; S-12 opens the detail panel. */
+  /** Card click: opens the detail panel (S-12). */
   openItem?(itemId: string): void;
 }
 
@@ -148,8 +148,7 @@ export class BoardPanel implements vscode.Disposable {
         void this.move(msg.requestId, msg.itemId, msg.columnId);
         return;
       case 'open':
-        if (this.o.openItem) this.o.openItem(msg.itemId);
-        else this.o.log.info(`Board: card ${msg.itemId} clicked (detail panel comes with S-12)`);
+        this.o.openItem?.(msg.itemId);
         return;
       case 'filter':
         void this.o.extension.workspaceState.update(FILTER_STATE_KEY, msg.filter);
@@ -196,7 +195,8 @@ export class BoardPanel implements vscode.Disposable {
   }
 }
 
-function themeKind(kind: vscode.ColorThemeKind): ColorTheme {
+/** Palette theme kind of a VS Code color theme (board, item panel). */
+export function themeKind(kind: vscode.ColorThemeKind): ColorTheme {
   switch (kind) {
     case vscode.ColorThemeKind.Light:
       return 'light';
