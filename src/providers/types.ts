@@ -173,4 +173,11 @@ export interface AgentProvider {
   ask?(prompt: string, opts?: AskOptions): Promise<string>;
   /** Optional (S-20): models to offer in the picker, default first. Empty or absent = no picker. */
   listModels?(): Promise<ModelInfo[]>;
+  /**
+   * Optional (S-35): why the last `isAvailable()` said false, as a sentence
+   * to show (it names the login command when signing in would help).
+   */
+  unavailableReason?(): string | undefined;
+  /** Optional (S-35): stops what the provider runs in the background (the SDK runtime process). */
+  dispose?(): Promise<void>;
 }

@@ -36,6 +36,7 @@ import {
   readSession,
   SessionFileWriter,
 } from '../../core/vault/sessionRepo';
+import { CopilotSdkProvider } from '../../providers/copilotSdk/copilotSdkProvider';
 import { EchoProvider } from '../../providers/echo/echoProvider';
 import { LmProvider } from '../../providers/lm/lmProvider';
 import { ProviderRegistry, type ResolvedProvider } from '../../providers/registry';
@@ -92,9 +93,13 @@ interface Services {
 export const chatFeature: Feature = {
   id: 'chat',
   activate(ctx) {
+    // S-35: `copilot` = the Copilot SDK first, vscode.lm as its fallback. The SDK
+    // starts its runtime process only when a session needs it.
+    const lm = new LmProvider();
+    const sdk = new CopilotSdkProvider({ log: ctx.log, ask: (prompt, opts) => lm.ask(prompt, opts) });
     const s: Services = {
       ctx,
-      registry: new ProviderRegistry([new LmProvider(), new EchoProvider()]),
+      registry: new ProviderRegistry([sdk, lm, new EchoProvider()]),
       editors: new LastEditorTracker(),
       controllers: new Set(),
       fingerprints: new VaultFingerprints({ warn: (m) => ctx.log.warn(m) }),
@@ -106,6 +111,8 @@ export const chatFeature: Feature = {
       ),
       vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string) => openSession(s, arg)),
       { dispose: () => [...s.controllers].forEach((c) => c.dispose()) },
+      // Stops the Copilot SDK runtime process (best effort; it also exits with the extension host).
+      { dispose: () => void Promise.all(s.registry.all().map((p) => p.dispose?.())) },
     );
   },
 };
@@ -247,7 +254,12 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
     );
   }
   // Test mode replays everything on echo, as New Session does.
-  const provider = isTestMode(ctx) ? s.registry.get('echo') : s.registry.get(meta.provider as ProviderId);
+  // S-35: the first available implementation (Copilot: SDK, else vscode.lm).
+  const resolved = isTestMode(ctx)
+    ? { provider: s.registry.get('echo') }
+    : await s.registry.forSession(meta.provider as ProviderId);
+  const provider = resolved?.provider;
+  if (resolved && 'notice' in resolved && resolved.notice) notices.push(resolved.notice);
   if (!provider && !parsed.problems.length) {
     notices.push(`The provider "${meta.provider}" of this session is not available, so it opens read-only.`);
   }

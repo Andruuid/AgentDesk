@@ -437,7 +437,7 @@
             "claude-code"
           ],
           "enumDescriptions": [
-            "GitHub Copilot models (through VS Code's language model API).",
+            "GitHub Copilot: the Copilot SDK (agent runtime shipped with AgentDesk) when signed in through `gh` or the Copilot CLI, otherwise VS Code's language model API.",
             "Claude Code with Anthropic billing (needs the `claude` CLI; falls back to Copilot until available)."
           ],
           "markdownDescription": "Chat provider for new sessions. Falls back to another available provider with a notice."
@@ -573,12 +573,13 @@
     "check": "npm run typecheck && npm run lint && vitest run --changed --passWithNoTests && npm run build",
     "check:full": "npm run typecheck && npm run lint && vitest run && npm run build",
     "vscode:prepublish": "npm run build:prod",
-    "package": "vsce package --no-dependencies --skip-license",
+    "package": "vsce package --skip-license",
     "ci": "npm run check:full && npm run package",
     "build:smoke": "esbuild test/smoke/*.test.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:mocha --outdir=out/test/smoke --log-level=warning",
     "test:smoke": "npm run build && npm run build:smoke && vscode-test"
   },
   "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.4",
     "yaml": "^2.9.1",
     "zod": "^4.1.1"
   },

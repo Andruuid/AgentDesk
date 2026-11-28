@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ProviderRegistry, parseProviderSetting } from './registry';
 import type { AgentProvider, ProviderId } from './types';
 
-function fake(id: ProviderId, available: boolean): AgentProvider {
+function fake(id: ProviderId, available: boolean, label = `${id} label`, reason?: string): AgentProvider {
   return {
     id,
-    label: `${id} label`,
+    label,
     isAvailable: async () => available,
+    ...(reason ? { unavailableReason: () => reason } : {}),
     startSession: () => Promise.reject(new Error('not used')),
     resumeSession: () => Promise.reject(new Error('not used')),
   };
@@ -36,5 +37,28 @@ describe('ProviderRegistry', () => {
   it('keeps the preferred one when nothing is available, so sending shows its error', async () => {
     const r = new ProviderRegistry([fake('copilot', false), fake('echo', true)]);
     expect(await r.resolve('copilot')).toEqual({ provider: r.get('copilot') });
+  });
+
+  it('S-35: tries implementations of one id in order and says why the first was skipped', async () => {
+    const sdk = fake('copilot', false, 'Copilot (SDK)', 'Copilot (SDK) is not signed in. Run `gh auth login`.');
+    const lm = fake('copilot', true, 'Copilot (VS Code LM)');
+    const r = new ProviderRegistry([sdk, lm, fake('echo', true)]);
+    expect(r.get('copilot')).toBe(sdk);
+    expect(await r.resolve('copilot')).toEqual({
+      provider: lm,
+      notice: 'Copilot (SDK) is not signed in. Run `gh auth login`. Using Copilot (VS Code LM).',
+    });
+    expect(await r.forSession('copilot')).toEqual((await r.pick('copilot'))!);
+    expect(r.all()).toHaveLength(3);
+  });
+
+  it('S-35: the first implementation wins when available; none available = the last one', async () => {
+    const sdk = fake('copilot', true, 'Copilot (SDK)');
+    const lm = fake('copilot', true, 'Copilot (VS Code LM)');
+    expect(await new ProviderRegistry([sdk, lm]).resolve(undefined)).toEqual({ provider: sdk });
+    const down = new ProviderRegistry([fake('copilot', false, 'a'), fake('copilot', false, 'b')]);
+    expect((await down.resolve('copilot')).provider.label).toBe('b');
+    expect((await down.forSession('copilot'))?.provider.label).toBe('b');
+    expect(await down.forSession('claude-code')).toBeUndefined();
   });
 });
