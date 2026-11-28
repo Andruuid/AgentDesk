@@ -1,4 +1,4 @@
-// SQLite FTS5 store of the search index (S-31). No vscode import.
+// SQLite FTS5 store of the search index (S-31, schema v2 in S-32). No vscode import.
 //
 // Engine: Node's built-in `node:sqlite` (no native module, no WASM). Checked
 // in S-31 step 1 against VS Code 1.148's runtime run as Node
@@ -13,56 +13,92 @@
 // ASSUMPTION: the minimum engine (^1.146) ships the same Node major (24),
 // so `node:sqlite` with FTS5 is there as well; not checked on 1.146 itself.
 //
-// File: `<globalStorage>/index/search-v1.sqlite`.
-// Schema v1 (`PRAGMA user_version = 1`) -- the index "migration" of S-31:
-// - `docs`: one row per indexed session file: `key` = pathKey(file), the
-//   real path, session id, title, updated, archived, and the file's mtime and
-//   size when it was indexed (changed files are re-read, S-32 adds a manifest).
-// - `turns_fts`: FTS5 over `text` (+ `kind` UNINDEXED), tokenizer unicode61
-//   with diacritics removed, prefix indexes for 2 and 3 characters. One row
-//   per transcript turn plus one title/summary row. Its rowid encodes the
-//   document and turn: `docId * ROWS_PER_DOC + (turn + 1)`, so replacing a
-//   document deletes one rowid range instead of scanning the table.
-// Migration rules: the writer creates v1 on an empty file; a file with any
-// other user_version, or one SQLite cannot read, is deleted and rebuilt
-// (it is only a cache of the vault). Readers never migrate: a missing or
-// non-v1 file reads as "not ready" until the writer has built it. A later
-// schema (S-32: v2) bumps user_version and rebuilds the same way.
+// File: `<globalStorage>/index/search-v1.sqlite` (the name is kept from v1;
+// the schema version is `PRAGMA user_version`).
+//
+// Schema v2 (S-32; v1 was S-31's `docs` + `turns_fts`):
+// - `manifest`: one row per indexed vault file (the index manifest, see
+//   indexManifest.ts): `key` = pathKey(file), real path, kind (`session` |
+//   `item` | `context` | `project`), archived (from the location, S-15), and
+//   the mtime/size the file had when it was read. Its `id` is the document id.
+// - `sessions` (session id, item id, title, updated, provider), `items`
+//   (item id, project slug, key, title, phase, labels as JSON, branch,
+//   updated), `context_files` (item id, name inside `context/`, text kind:
+//   `text` | `none`, S-33 adds `pdf`; updated) and `projects` (slug, name):
+//   per-kind metadata keyed by `doc` = manifest id.
+// - `content_fts`: FTS5 over `text` (+ `kind` UNINDEXED), tokenizer unicode61
+//   with diacritics removed, prefix indexes for 2 and 3 characters. Rows:
+//   see indexDocuments.ts. Its rowid encodes document and row:
+//   `docId * ROWS_PER_DOC + (turn + 1)`, so replacing a document deletes one
+//   rowid range instead of scanning the table.
+// - `meta`: `complete` = '1' once a full pass over the vault has finished
+//   (readers report results as partial before that).
+//
+// Migration rules: the writer creates v2 on an empty file. A file at any
+// other user_version (v1, or a newer schema written by a newer AgentDesk) is
+// reset in place -- every table dropped, v2 created -- and rebuilt in the
+// background by the next full pass; a file SQLite cannot read (corrupt) is
+// deleted and recreated. In place first because on Windows a file another
+// window's reader has open cannot be deleted. It is only a cache of the
+// vault. Readers never migrate: a missing or non-v2 file reads as "not ready"
+// until the writer has built it.
 //
 // Matching: every query token must match (implicit AND); the last token is a
 // prefix query (`"roundin"*` finds "rounding"), which is what typing needs
-// and what the prefix index makes cheap. Ranking: per session the best
-// (lowest) bm25 of its rows, ties broken by `updated`, newest first.
+// and what the prefix index makes cheap. Per document the best (lowest)
+// bm25 of its rows counts; searchQuery.ts merges kinds, name hits and recency.
 
 import { promises as fs, mkdirSync, rmSync } from 'node:fs';
 import * as path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { pathKey } from '../vault/sessionRepo';
-import type { RowKind, SessionDoc } from './indexDocuments';
+import type { DocKind, IndexDoc, RowKind } from './indexDocuments';
+import type { FileStamp, ManifestEntry } from './indexManifest';
 
-export const SCHEMA_VERSION = 1;
+export type { FileStamp } from './indexManifest';
+
+export const SCHEMA_VERSION = 2;
 export const INDEX_FILE_NAME = 'search-v1.sqlite';
 /** Room for this many rows (turns + title) per document in the rowid space. */
 export const ROWS_PER_DOC = 1_048_576;
 
-export interface FileStamp {
-  readonly mtime: number;
-  readonly size: number;
-}
-
-export interface SearchHit {
-  readonly file: string;
-  readonly sessionId: string;
-  readonly title: string;
-  readonly updated: string;
-  readonly archived: boolean;
-  /** Best-matching turn of the session (`-1` = title/summary). */
+/** A full-text match: the best row of one document. */
+export interface FtsHit {
+  readonly doc: number;
+  readonly kind: DocKind;
+  /** Best-matching row (`-1` = title). */
   readonly turn: number;
-  readonly kind: RowKind;
+  readonly rowKind: RowKind;
   /** A short excerpt around the match, single line. */
   readonly snippet: string;
   /** bm25 score; lower is better. */
   readonly score: number;
+}
+
+/** What a result shows about a document. */
+export interface DocInfo {
+  readonly doc: number;
+  readonly kind: DocKind;
+  readonly file: string;
+  readonly archived: boolean;
+  readonly title: string;
+  readonly updated: string;
+  readonly sessionId?: string;
+  readonly itemId?: string;
+  readonly projectSlug?: string;
+  readonly key?: string;
+  readonly labels?: readonly string[];
+  /** Context files: path inside `context/`. */
+  readonly name?: string;
+}
+
+/** Input of the in-memory name index (nameIndex.ts). */
+export interface NameDoc {
+  readonly id: number;
+  readonly kind: 'session' | 'item';
+  readonly title: string;
+  readonly key: string;
+  readonly labels: string;
 }
 
 export class IndexNotReadyError extends Error {
@@ -73,18 +109,44 @@ export class IndexNotReadyError extends Error {
 }
 
 const SCHEMA = `
-CREATE TABLE docs (
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE manifest (
   id INTEGER PRIMARY KEY,
   key TEXT NOT NULL UNIQUE,
   file TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  updated TEXT NOT NULL,
+  kind TEXT NOT NULL,
   archived INTEGER NOT NULL,
   mtime REAL NOT NULL,
   size INTEGER NOT NULL
 );
-CREATE VIRTUAL TABLE turns_fts USING fts5(
+CREATE TABLE sessions (
+  doc INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  item_id TEXT,
+  title TEXT NOT NULL,
+  updated TEXT NOT NULL,
+  provider TEXT
+);
+CREATE TABLE items (
+  doc INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  project TEXT NOT NULL,
+  key TEXT,
+  title TEXT NOT NULL,
+  phase TEXT,
+  labels TEXT NOT NULL,
+  branch TEXT,
+  updated TEXT NOT NULL
+);
+CREATE TABLE context_files (
+  doc INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  text_kind TEXT NOT NULL,
+  updated TEXT NOT NULL
+);
+CREATE TABLE projects (doc INTEGER PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL);
+CREATE VIRTUAL TABLE content_fts USING fts5(
   text,
   kind UNINDEXED,
   tokenize = 'unicode61 remove_diacritics 2',
@@ -92,6 +154,13 @@ CREATE VIRTUAL TABLE turns_fts USING fts5(
 );
 PRAGMA user_version = ${SCHEMA_VERSION};
 `;
+
+const KIND_TABLE: Record<DocKind, string> = {
+  session: 'sessions',
+  item: 'items',
+  context: 'context_files',
+  project: 'projects',
+};
 
 /** FTS5 query for the user's text: tokens quoted, AND-ed, the last one as a prefix. Undefined when empty. */
 export function ftsQuery(input: string): string | undefined {
@@ -102,16 +171,19 @@ export function ftsQuery(input: string): string | undefined {
 
 export class FtsStore {
   private readonly stmts = new Map<string, StatementSync>();
+  private writes = 0;
 
   /** Use `FtsStore.open`. */
   constructor(
     private readonly db: DatabaseSync,
     readonly readOnly: boolean,
+    /** Writer: the file was created or reset on open (it needs a full build). */
+    readonly fresh = false,
   ) {}
 
   /**
-   * Opens (writer: creates or rebuilds) the index. A reader throws
-   * IndexNotReadyError while the file is missing or not schema v1.
+   * Opens (writer: creates, migrates or rebuilds) the index. A reader throws
+   * IndexNotReadyError while the file is missing or not schema v2.
    */
   static open(file: string, options: { readOnly: boolean }): FtsStore {
     return options.readOnly ? openReader(file) : openWriter(file);
@@ -122,62 +194,128 @@ export class FtsStore {
     if (this.db.isOpen) this.db.close();
   }
 
-  /** mtime/size of every indexed file, by pathKey. */
-  stamps(): Map<string, FileStamp> {
-    const out = new Map<string, FileStamp>();
-    for (const r of this.stmt('SELECT key, mtime, size FROM docs').all()) {
-      out.set(String(r.key), { mtime: Number(r.mtime), size: Number(r.size) });
-    }
-    return out;
+  /**
+   * Changes whenever the content may have changed: commits of other
+   * connections (`PRAGMA data_version`) and this connection's own writes.
+   */
+  version(): string {
+    const dv = Number(this.db.prepare('PRAGMA data_version').get()?.data_version ?? 0);
+    return `${dv}:${this.writes}`;
+  }
+
+  /** Reader: false once the writer migrated the file to another schema. */
+  schemaIsCurrent(): boolean {
+    return Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0) === SCHEMA_VERSION;
+  }
+
+  /** True once a full pass over the vault finished. */
+  isComplete(): boolean {
+    return this.stmt("SELECT value FROM meta WHERE key = 'complete'").get()?.value === '1';
+  }
+
+  setComplete(complete: boolean): void {
+    this.assertWritable();
+    this.stmt("INSERT INTO meta (key, value) VALUES ('complete', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+      complete ? '1' : '0',
+    );
+  }
+
+  /** Drops everything and recreates schema v2 in place (Rebuild Search Index). */
+  reset(): void {
+    this.assertWritable();
+    this.stmts.clear();
+    resetSchema(this.db);
+    this.writes++;
+  }
+
+  /** The manifest rows (see indexManifest.ts). */
+  manifest(): ManifestEntry[] {
+    return this.stmt('SELECT key, file, kind, archived, mtime, size FROM manifest')
+      .all()
+      .map((r) => ({
+        key: String(r.key),
+        file: String(r.file),
+        kind: String(r.kind) as DocKind,
+        archived: Number(r.archived) === 1,
+        mtime: Number(r.mtime),
+        size: Number(r.size),
+      }));
   }
 
   /** Replaces the document of `doc.file` (one transaction). */
-  upsert(doc: SessionDoc, stamp: FileStamp): void {
+  upsert(doc: IndexDoc, stamp: FileStamp): void {
     this.assertWritable();
     const key = pathKey(doc.file);
     this.transaction(() => {
-      const existing = this.stmt('SELECT id FROM docs WHERE key = ?').get(key);
+      const existing = this.stmt('SELECT id, kind FROM manifest WHERE key = ?').get(key);
       let id: number;
       if (existing) {
         id = Number(existing.id);
-        this.deleteRows(id);
-        this.stmt(
-          'UPDATE docs SET file = ?, session_id = ?, title = ?, updated = ?, archived = ?, mtime = ?, size = ? WHERE id = ?',
-        ).run(doc.file, doc.sessionId, doc.title, doc.updated, doc.archived ? 1 : 0, stamp.mtime, stamp.size, id);
+        this.deleteRows(id, String(existing.kind) as DocKind);
+        this.stmt('UPDATE manifest SET file = ?, kind = ?, archived = ?, mtime = ?, size = ? WHERE id = ?').run(
+          doc.file,
+          doc.kind,
+          doc.archived ? 1 : 0,
+          stamp.mtime,
+          stamp.size,
+          id,
+        );
       } else {
         const row = this.stmt(
-          'INSERT INTO docs (key, file, session_id, title, updated, archived, mtime, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-        ).get(key, doc.file, doc.sessionId, doc.title, doc.updated, doc.archived ? 1 : 0, stamp.mtime, stamp.size);
+          'INSERT INTO manifest (key, file, kind, archived, mtime, size) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+        ).get(key, doc.file, doc.kind, doc.archived ? 1 : 0, stamp.mtime, stamp.size);
         id = Number(row?.id);
       }
-      const insert = this.stmt('INSERT INTO turns_fts (rowid, text, kind) VALUES (?, ?, ?)');
+      this.insertMeta(id, doc);
+      const insert = this.stmt('INSERT INTO content_fts (rowid, text, kind) VALUES (?, ?, ?)');
       for (const r of doc.rows) {
         const slot = r.turn + 1;
         if (slot < 0 || slot >= ROWS_PER_DOC) continue;
         insert.run(id * ROWS_PER_DOC + slot, r.text, r.kind);
       }
     });
+    this.writes++;
+  }
+
+  /** A moved file: new path and archived flag, same rows (no re-read). */
+  rename(fromKey: string, toFile: string, archived: boolean): void {
+    this.assertWritable();
+    const toKey = pathKey(toFile);
+    this.transaction(() => {
+      if (toKey !== fromKey) this.removeInTx(toKey);
+      this.stmt('UPDATE manifest SET key = ?, file = ?, archived = ? WHERE key = ?').run(
+        toKey,
+        toFile,
+        archived ? 1 : 0,
+        fromKey,
+      );
+    });
+    this.writes++;
   }
 
   /** Removes the document of a file (by path or pathKey). */
   remove(fileOrKey: string): void {
     this.assertWritable();
     const key = pathKey(fileOrKey);
-    this.transaction(() => {
-      const existing = this.stmt('SELECT id FROM docs WHERE key = ?').get(key);
-      if (!existing) return;
-      this.deleteRows(Number(existing.id));
-      this.stmt('DELETE FROM docs WHERE id = ?').run(Number(existing.id));
-    });
+    this.transaction(() => this.removeInTx(key));
+    this.writes++;
   }
 
-  /** Number of indexed documents. */
+  /** Number of indexed files (all kinds). */
   count(): number {
-    return Number(this.stmt('SELECT count(*) AS n FROM docs').get()?.n ?? 0);
+    return Number(this.stmt('SELECT count(*) AS n FROM manifest').get()?.n ?? 0);
   }
 
-  /** Sessions matching `input` (see ftsQuery), best first. */
-  search(input: string, limit = 50): SearchHit[] {
+  /** Display name of a project by its `project.md` path; undefined when not indexed. */
+  projectName(projectFile: string): string | undefined {
+    const r = this.stmt('SELECT p.name FROM projects p JOIN manifest m ON m.id = p.doc WHERE m.key = ?').get(
+      pathKey(projectFile),
+    );
+    return r ? String(r.name) : undefined;
+  }
+
+  /** Full-text matches, best first, at most `limitPerKind` documents per kind. */
+  searchFts(input: string, limitPerKind = 30): FtsHit[] {
     const match = ftsQuery(input);
     if (!match) return [];
     // MATERIALIZED: bm25() only works in the FTS query itself; a flattened
@@ -185,30 +323,29 @@ export class FtsStore {
     // Bare `rid` next to MIN() takes the best row's value (SQLite rule).
     const rows = this.stmt(
       `WITH hits AS MATERIALIZED (
-         SELECT rowid AS rid, bm25(turns_fts) AS score FROM turns_fts WHERE turns_fts MATCH ?
+         SELECT rowid AS rid, bm25(content_fts) AS score FROM content_fts WHERE content_fts MATCH ?
        ),
        best AS (
          SELECT rid / ${ROWS_PER_DOC} AS doc, rid, MIN(score) AS score FROM hits GROUP BY rid / ${ROWS_PER_DOC}
+       ),
+       ranked AS (
+         SELECT b.doc, b.rid, b.score, m.kind,
+                ROW_NUMBER() OVER (PARTITION BY m.kind ORDER BY b.score) AS n
+         FROM best b JOIN manifest m ON m.id = b.doc
        )
-       SELECT d.file, d.session_id, d.title, d.updated, d.archived, b.rid, b.score
-       FROM best b JOIN docs d ON d.id = b.doc
-       ORDER BY round(b.score, 6), d.updated DESC
-       LIMIT ?`,
-    ).all(match, limit);
+       SELECT doc, rid, score, kind FROM ranked WHERE n <= ? ORDER BY score`,
+    ).all(match, limitPerKind);
     const snippet = this.stmt(
-      `SELECT kind, snippet(turns_fts, 0, '', '', '…', 12) AS snip FROM turns_fts WHERE turns_fts MATCH ? AND rowid = ?`,
+      `SELECT kind, snippet(content_fts, 0, '', '', '…', 12) AS snip FROM content_fts WHERE content_fts MATCH ? AND rowid = ?`,
     );
     return rows.map((r) => {
       const rid = Number(r.rid);
       const s = snippet.get(match, rid);
       return {
-        file: String(r.file),
-        sessionId: String(r.session_id),
-        title: String(r.title),
-        updated: String(r.updated),
-        archived: Number(r.archived) === 1,
+        doc: Number(r.doc),
+        kind: String(r.kind) as DocKind,
         turn: (rid % ROWS_PER_DOC) - 1,
-        kind: String(s?.kind ?? 'title') as RowKind,
+        rowKind: String(s?.kind ?? 'title') as RowKind,
         snippet: String(s?.snip ?? '')
           .replace(/\s+/g, ' ')
           .trim(),
@@ -217,8 +354,119 @@ export class FtsStore {
     });
   }
 
-  private deleteRows(id: number): void {
-    this.stmt('DELETE FROM turns_fts WHERE rowid >= ? AND rowid < ?').run(id * ROWS_PER_DOC, (id + 1) * ROWS_PER_DOC);
+  /** Display data of one document; undefined when gone. */
+  docInfo(doc: number): DocInfo | undefined {
+    const r = this.stmt(
+      `SELECT m.id, m.kind, m.file, m.archived,
+              s.session_id, s.item_id AS s_item, s.title AS s_title, s.updated AS s_updated,
+              i.item_id AS i_item, i.project, i.key, i.title AS i_title, i.labels, i.updated AS i_updated,
+              c.item_id AS c_item, c.name, c.updated AS c_updated
+       FROM manifest m
+       LEFT JOIN sessions s ON s.doc = m.id
+       LEFT JOIN items i ON i.doc = m.id
+       LEFT JOIN context_files c ON c.doc = m.id
+       WHERE m.id = ?`,
+    ).get(doc);
+    if (!r) return undefined;
+    const base = { doc, kind: String(r.kind) as DocKind, file: String(r.file), archived: Number(r.archived) === 1 };
+    switch (base.kind) {
+      case 'session':
+        return {
+          ...base,
+          title: str(r.s_title) ?? path.basename(base.file),
+          updated: str(r.s_updated) ?? '',
+          sessionId: str(r.session_id),
+          itemId: str(r.s_item),
+        };
+      case 'item':
+        return {
+          ...base,
+          title: str(r.i_title) ?? '',
+          updated: str(r.i_updated) ?? '',
+          itemId: str(r.i_item),
+          projectSlug: str(r.project),
+          key: str(r.key),
+          labels: parseLabels(r.labels),
+        };
+      case 'context':
+        return {
+          ...base,
+          title: str(r.name) ?? path.basename(base.file),
+          name: str(r.name),
+          updated: str(r.c_updated) ?? '',
+          itemId: str(r.c_item),
+        };
+      default:
+        return { ...base, title: path.basename(base.file), updated: '' };
+    }
+  }
+
+  /** Session and item names for the name index. */
+  nameDocs(): NameDoc[] {
+    const sessions = this.stmt('SELECT doc, title FROM sessions')
+      .all()
+      .map((r) => ({ id: Number(r.doc), kind: 'session' as const, title: String(r.title), key: '', labels: '' }));
+    const items = this.stmt('SELECT doc, title, key, labels FROM items')
+      .all()
+      .map((r) => ({
+        id: Number(r.doc),
+        kind: 'item' as const,
+        title: String(r.title),
+        key: str(r.key) ?? '',
+        labels: parseLabels(r.labels).join(' '),
+      }));
+    return [...items, ...sessions];
+  }
+
+  private insertMeta(id: number, doc: IndexDoc): void {
+    switch (doc.kind) {
+      case 'session':
+        this.stmt(
+          'INSERT INTO sessions (doc, session_id, item_id, title, updated, provider) VALUES (?, ?, ?, ?, ?, ?)',
+        ).run(id, doc.sessionId, doc.itemId ?? null, doc.title, doc.updated, doc.provider ?? null);
+        return;
+      case 'item':
+        this.stmt(
+          'INSERT INTO items (doc, item_id, project, key, title, phase, labels, branch, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run(
+          id,
+          doc.itemId,
+          doc.projectSlug,
+          doc.key ?? null,
+          doc.title,
+          doc.phase ?? null,
+          JSON.stringify(doc.labels),
+          doc.branch ?? null,
+          doc.updated,
+        );
+        return;
+      case 'context':
+        this.stmt('INSERT INTO context_files (doc, item_id, name, text_kind, updated) VALUES (?, ?, ?, ?, ?)').run(
+          id,
+          doc.itemId,
+          doc.name,
+          doc.textKind,
+          doc.updated,
+        );
+        return;
+      case 'project':
+        this.stmt('INSERT INTO projects (doc, slug, name) VALUES (?, ?, ?)').run(id, doc.slug, doc.name);
+        return;
+    }
+  }
+
+  private removeInTx(key: string): void {
+    const existing = this.stmt('SELECT id, kind FROM manifest WHERE key = ?').get(key);
+    if (!existing) return;
+    const id = Number(existing.id);
+    this.deleteRows(id, String(existing.kind) as DocKind);
+    this.stmt('DELETE FROM manifest WHERE id = ?').run(id);
+  }
+
+  private deleteRows(id: number, kind: DocKind): void {
+    this.stmt('DELETE FROM content_fts WHERE rowid >= ? AND rowid < ?').run(id * ROWS_PER_DOC, (id + 1) * ROWS_PER_DOC);
+    const table = KIND_TABLE[kind];
+    if (table) this.stmt(`DELETE FROM ${table} WHERE doc = ?`).run(id);
   }
 
   private transaction(fn: () => void): void {
@@ -246,12 +494,25 @@ export class FtsStore {
   }
 }
 
+function str(v: unknown): string | undefined {
+  return v === null || v === undefined ? undefined : String(v);
+}
+
+function parseLabels(v: unknown): string[] {
+  try {
+    const parsed: unknown = JSON.parse(String(v ?? '[]'));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 function openWriter(file: string): FtsStore {
   mkdirSync(path.dirname(file), { recursive: true });
   try {
     return initWriter(file);
   } catch {
-    // Unreadable or unknown schema: it is only a cache, rebuild it.
+    // Unreadable: it is only a cache, rebuild it.
     removeDatabaseFiles(file);
     return initWriter(file);
   }
@@ -264,16 +525,35 @@ function initWriter(file: string): FtsStore {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = NORMAL');
     const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-    if (version === 0) {
-      const tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get()?.n ?? 0);
-      if (tables > 0) throw new Error('Index file has tables but no schema version.');
-      db.exec(`BEGIN; ${SCHEMA} COMMIT;`);
-    } else if (version !== SCHEMA_VERSION) {
-      throw new Error(`Index schema v${version} is not v${SCHEMA_VERSION}.`);
+    if (version === SCHEMA_VERSION) {
+      // A quick structural check, so a damaged file is rebuilt now rather than failing later.
+      db.prepare('SELECT count(*) FROM manifest').get();
+      return new FtsStore(db, false);
     }
-    return new FtsStore(db, false);
+    // Empty file, v1 (S-31) or a newer schema: (re)create v2 in place.
+    resetSchema(db);
+    return new FtsStore(db, false, true);
   } catch (err) {
     db.close();
+    throw err;
+  }
+}
+
+/** Drops every table and creates schema v2, in one transaction. */
+function resetSchema(db: DatabaseSync): void {
+  db.exec('BEGIN');
+  try {
+    const objects = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all()
+      .map((r) => ({ name: String(r.name), virtual: /^CREATE VIRTUAL/i.test(String(r.sql ?? '')) }));
+    // Virtual tables first: dropping one drops its shadow tables.
+    for (const o of objects.filter((x) => x.virtual)) db.exec(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '""')}"`);
+    for (const o of objects.filter((x) => !x.virtual)) db.exec(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '""')}"`);
+    db.exec(SCHEMA);
+    db.exec('COMMIT');
+  } catch (err) {
+    if (db.isTransaction) db.exec('ROLLBACK');
     throw err;
   }
 }
@@ -296,7 +576,8 @@ function openReader(file: string): FtsStore {
   }
 }
 
-function removeDatabaseFiles(file: string): void {
+/** Deletes the index file and its WAL/SHM side files (a corrupt index; throws when another process holds it open). */
+export function removeDatabaseFiles(file: string): void {
   for (const suffix of ['', '-wal', '-shm', '-journal']) rmSync(file + suffix, { force: true });
 }
 

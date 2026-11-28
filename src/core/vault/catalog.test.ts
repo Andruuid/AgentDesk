@@ -225,3 +225,16 @@ async function writeItem(base: string, slug: string, folder: string, fm: string)
   await fs.writeFile(file, `---\n${fm}\n---\n`, 'utf8');
   return file;
 }
+
+describe('Catalog.onDidReceiveFileChanges (S-32)', () => {
+  it('hands every raw batch to listeners before applying it', async () => {
+    const c = new Catalog();
+    const seen: string[][] = [];
+    const sub = c.onDidReceiveFileChanges((changes) => seen.push(changes.map((x) => `${x.kind}:${x.path}`)));
+    await c.applyChanges([{ path: 'X:/nowhere/a.md', kind: 'changed' }]);
+    sub.dispose();
+    await c.applyChanges([{ path: 'X:/nowhere/b.md', kind: 'deleted' }]);
+    expect(seen).toEqual([['changed:X:/nowhere/a.md']]);
+    c.dispose();
+  });
+});

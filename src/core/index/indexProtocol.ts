@@ -1,8 +1,8 @@
 // Messages between the main thread (searchIndex.ts) and the index worker
-// (indexWorker.ts), S-31. Plain structured-clone data. No vscode import.
+// (indexWorker.ts), S-31 / S-32. Plain structured-clone data. No vscode import.
 
-import type { SearchHit } from './ftsStore';
-import type { SessionRef } from './indexDocuments';
+import type { FileChange } from '../vault/changeBatcher';
+import type { SearchHit } from './searchQuery';
 
 export interface WorkerInit {
   readonly dbFile: string;
@@ -12,16 +12,17 @@ export type ToWorker =
   /** Writer opens the DB read-write (and builds it); reader opens it read-only. */
   | { readonly type: 'role'; readonly writer: boolean }
   /**
-   * Writer only. `full`: the complete list of session files; files not in it
-   * are dropped, the others re-read when their mtime/size changed.
-   * `changed` / `removed` (pathKeys or paths): an incremental update.
+   * Writer only. `full`: scan the whole vault at `root` (unchanged files are
+   * only stat'ed). `changes`: one watcher batch (incremental).
    */
   | {
       readonly type: 'sync';
-      readonly full?: readonly SessionRef[];
-      readonly changed?: readonly SessionRef[];
-      readonly removed?: readonly string[];
+      readonly root: string;
+      readonly full?: boolean;
+      readonly changes?: readonly FileChange[];
     }
+  /** Writer only: drop everything and re-read the vault at `root`. */
+  | { readonly type: 'rebuild'; readonly root: string }
   | { readonly type: 'search'; readonly id: number; readonly query: string; readonly limit: number }
   | { readonly type: 'close' };
 
@@ -34,6 +35,8 @@ export type FromWorker =
       readonly hits: readonly SearchHit[];
       /** The DB is not built yet (reader before the writer's first build). */
       readonly notReady?: boolean;
+      /** The first full build has not finished: results may be incomplete. */
+      readonly partial?: boolean;
       readonly error?: string;
     }
   | { readonly type: 'log'; readonly level: 'info' | 'warn' | 'error'; readonly message: string };

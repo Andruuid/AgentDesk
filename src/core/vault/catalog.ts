@@ -169,6 +169,7 @@ export class Catalog implements CatalogReader {
   private readonly firstLoad: Promise<void>;
   private resolveFirstLoad!: () => void;
   private readonly listeners = new Set<(change: CatalogChange) => void>();
+  private readonly fileListeners = new Set<(changes: readonly FileChange[]) => void>();
 
   constructor(private readonly logError: CatalogErrorLogger = () => undefined) {
     this.firstLoad = new Promise((resolve) => (this.resolveFirstLoad = resolve));
@@ -273,6 +274,16 @@ export class Catalog implements CatalogReader {
     return { dispose: () => this.listeners.delete(listener) };
   }
 
+  /**
+   * S-32: every raw batch handed to `applyChanges` (watcher batches and this
+   * window's own writes), before the catalog applies it. The search index
+   * re-checks exactly these paths.
+   */
+  onDidReceiveFileChanges(listener: (changes: readonly FileChange[]) => void): CatalogDisposable {
+    this.fileListeners.add(listener);
+    return { dispose: () => this.fileListeners.delete(listener) };
+  }
+
   /** Full (re)load from `root`. Supersedes queued updates for the previous root. */
   load(root: string): Promise<void> {
     const gen = ++this.generation;
@@ -291,6 +302,13 @@ export class Catalog implements CatalogReader {
    * re-reading only affected `project.md` / `item.md` files.
    */
   applyChanges(changes: readonly FileChange[]): Promise<void> {
+    for (const l of this.fileListeners) {
+      try {
+        l(changes);
+      } catch (err) {
+        this.logError('Catalog file-change listener failed', err);
+      }
+    }
     const gen = this.generation;
     return this.enqueue(async () => {
       const root = this._root;
@@ -380,6 +398,7 @@ export class Catalog implements CatalogReader {
   dispose(): void {
     this.generation++;
     this.listeners.clear();
+    this.fileListeners.clear();
   }
 
   private async reload(root: string, gen: number): Promise<void> {

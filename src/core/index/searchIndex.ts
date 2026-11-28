@@ -13,16 +13,17 @@
 // - A writer whose lease was lost (it hung > 30 s and another window took
 //   over) becomes a reader.
 //
-// Updates: a full pass (`syncAll`: every session file from the catalog,
-// archived included; unchanged mtime/size skipped) when this window becomes
-// the writer and when the catalog is rebuilt; `sessionsChanged` for catalog
-// deltas. S-32 replaces this with a manifest-based incremental updater.
+// Updates (S-32): a full pass (`syncAll`: the worker scans the vault, live
+// and archive; unchanged files are only stat'ed, see indexUpdater.ts) when
+// this window becomes the writer and when the vault root changes;
+// `filesChanged` forwards each watcher batch (incremental); `rebuild` drops
+// the index and re-reads the vault (Rebuild Search Index).
 
 import { readFileSync, rmSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
+import type { SearchHit } from './searchQuery';
 import { LockTimeoutError, parseLockInfo, SharedLock, type LockLease } from '../vault/sharedLock';
-import type { SearchHit } from './ftsStore';
-import type { SessionRef } from './indexDocuments';
+import type { FileChange } from '../vault/changeBatcher';
 import type { FromWorker, ToWorker, WorkerInit } from './indexProtocol';
 
 export interface SearchIndexLog {
@@ -38,8 +39,8 @@ export interface SearchIndexOptions {
   readonly dbFile: string;
   /** `<globalStorage>/runtime/index.lock`. */
   readonly lockFile: string;
-  /** Every session file to index (catalog `allSessions()`, archived included). */
-  readonly listSessions: () => readonly SessionRef[];
+  /** The current vault root (read on each sync). */
+  readonly vaultRoot: () => string;
   readonly log: SearchIndexLog;
   /** How often a reader tries to take the lock. Default 5 000 ms. */
   readonly pollMs?: number;
@@ -54,6 +55,8 @@ export interface SearchResult {
   readonly hits: readonly SearchHit[];
   /** No index to read yet (another window is still building the first one). */
   readonly notReady: boolean;
+  /** The first full build has not finished: results may be incomplete. */
+  readonly partial: boolean;
 }
 
 interface Disposable {
@@ -104,7 +107,7 @@ export class SearchIndex {
     worker.on('exit', (code) => {
       if (this.worker !== worker) return;
       this.worker = undefined;
-      for (const resolve of this.calls.values()) resolve({ hits: [], notReady: true });
+      for (const resolve of this.calls.values()) resolve({ hits: [], notReady: true, partial: false });
       this.calls.clear();
       this.setProgress(undefined);
       if (!this.disposed) this.options.log.warn(`Search index worker exited (code ${code}); search is unavailable.`);
@@ -118,7 +121,7 @@ export class SearchIndex {
 
   /** Queries the index (works in reader and writer windows). */
   search(query: string, limit = 50): Promise<SearchResult> {
-    if (!this.worker) return Promise.resolve({ hits: [], notReady: true });
+    if (!this.worker) return Promise.resolve({ hits: [], notReady: true, partial: false });
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.calls.set(id, resolve);
@@ -126,15 +129,22 @@ export class SearchIndex {
     });
   }
 
-  /** Full pass over every session file (writer only; readers ignore it). */
+  /** Full pass over the vault (writer only; readers ignore it). */
   syncAll(): void {
-    if (this.isWriter) this.send({ type: 'sync', full: this.options.listSessions() });
+    if (this.isWriter) this.send({ type: 'sync', root: this.options.vaultRoot(), full: true });
   }
 
-  /** Incremental update from a catalog delta (writer only). `removed`: paths or pathKeys. */
-  sessionsChanged(changed: readonly SessionRef[], removed: readonly string[]): void {
-    if (!this.isWriter || (!changed.length && !removed.length)) return;
-    this.send({ type: 'sync', changed, removed });
+  /** One watcher batch (writer only): only these paths are re-checked. */
+  filesChanged(changes: readonly FileChange[]): void {
+    if (!this.isWriter || !changes.length) return;
+    this.send({ type: 'sync', root: this.options.vaultRoot(), changes });
+  }
+
+  /** Drops the index and rebuilds it in the background. False when another window writes it. */
+  rebuild(): boolean {
+    if (!this.isWriter) return false;
+    this.send({ type: 'rebuild', root: this.options.vaultRoot() });
+    return true;
   }
 
   dispose(): void {
@@ -160,7 +170,7 @@ export class SearchIndex {
       this.send({ type: 'close' }, worker);
       void worker.terminate().catch(() => undefined);
     }
-    for (const resolve of this.calls.values()) resolve({ hits: [], notReady: true });
+    for (const resolve of this.calls.values()) resolve({ hits: [], notReady: true, partial: false });
     this.calls.clear();
     this.progressListeners.clear();
   }
@@ -206,7 +216,7 @@ export class SearchIndex {
         const resolve = this.calls.get(m.id);
         this.calls.delete(m.id);
         if (m.error) this.options.log.warn(`Search failed: ${m.error}`);
-        resolve?.({ hits: m.hits, notReady: m.notReady === true });
+        resolve?.({ hits: m.hits, notReady: m.notReady === true, partial: m.partial === true });
         return;
       }
       case 'log':
