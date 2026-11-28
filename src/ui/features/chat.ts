@@ -14,6 +14,9 @@
 // S-22: every live panel gets the permissions module (chat/permissions.ts).
 // S-23: every panel (read-only too) gets the files-touched module
 // (chat/filesTouched.ts): chips that open diffs against pre-edit snapshots.
+// S-24: every live panel gets the vault-safety module (chat/vaultSafety.ts):
+// vault-leak flags on permission prompts and the per-turn git check. One
+// fingerprint cache (VaultFingerprints) per window, shared by all panels.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -43,6 +46,10 @@ import { PermissionsModule } from '../chat/permissions';
 import { FilesTouchedModule } from '../chat/filesTouched';
 import { openTouchedFile, snapshotStoreFor } from '../diff/snapshotContentProvider';
 import { SessionStatusModule } from '../chat/sessionStatus';
+import { VaultSafetyModule } from '../chat/vaultSafety';
+import { runGit } from '../../core/git/gitExec';
+import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
+import { contextDir } from '../../core/vault/contextRepo';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
@@ -60,6 +67,8 @@ interface Services {
   readonly registry: ProviderRegistry;
   readonly editors: LastEditorTracker;
   readonly controllers: Set<ChatController>;
+  /** S-24: fingerprints of the vault's context text files, shared by all panels. */
+  readonly fingerprints: VaultFingerprints;
 }
 
 export const chatFeature: Feature = {
@@ -70,6 +79,7 @@ export const chatFeature: Feature = {
       registry: new ProviderRegistry([new LmProvider(), new EchoProvider()]),
       editors: new LastEditorTracker(),
       controllers: new Set(),
+      fingerprints: new VaultFingerprints({ warn: (m) => ctx.log.warn(m) }),
     };
     ctx.extension.subscriptions.push(
       s.editors,
@@ -282,16 +292,15 @@ function openPanel(
   s.controllers.add(controller);
   controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
   const snapshots = snapshotStoreFor(ctx.extension, ctx.log);
-  controller.register(
-    new FilesTouchedModule({
-      doc,
-      store: snapshots,
-      cwd: o.cwd,
-      view: controller,
-      open: (file, label) => openTouchedFile(snapshots, doc.meta.id, file, label),
-      log: ctx.log,
-    }),
-  );
+  const filesTouched = new FilesTouchedModule({
+    doc,
+    store: snapshots,
+    cwd: o.cwd,
+    view: controller,
+    open: (file, label) => openTouchedFile(snapshots, doc.meta.id, file, label),
+    log: ctx.log,
+  });
+  controller.register(filesTouched);
   if (session) {
     controller.register(modelChoice(ctx, doc, session, o.models ?? [], controller));
     const persistence = new SessionPersistence(
@@ -305,6 +314,21 @@ function openPanel(
     const status = new SessionStatusModule(doc, ctx.statusBus, persistence, controller);
     controller.register(status);
     controller.register(new PermissionsModule(session, controller));
+    controller.register(
+      new VaultSafetyModule({
+        session,
+        cwd: o.cwd,
+        vaultRoot: () => ctx.vaultRoot(),
+        contextDirs: () => contextDirsFor(ctx, doc.meta.workItem),
+        fingerprints: s.fingerprints,
+        filesTouched,
+        view: controller,
+        git: runGit,
+        trash: (file) => Promise.resolve(vscode.workspace.fs.delete(vscode.Uri.file(file), { useTrash: true })),
+        log: ctx.log,
+        home: os.homedir(),
+      }),
+    );
     const registration = ctx.openSessions.add({
       sessionId: doc.meta.id,
       get file() {
@@ -419,4 +443,12 @@ export async function pickSessionFile(
 
 function deps(ctx: FeatureContext): { writeLock: FeatureContext['writeLock']; vaultLock: FeatureContext['vaultLock'] } {
   return { writeLock: ctx.writeLock, vaultLock: ctx.vaultLock };
+}
+
+/** S-24: the `context/` folders to fingerprint, the session's own item first, then every other item. */
+function contextDirsFor(ctx: FeatureContext, workItem: string | undefined): string[] {
+  const own = workItem ? ctx.catalog.item(workItem) : undefined;
+  const dirs = own ? [contextDir(own.dir)] : [];
+  for (const item of ctx.catalog.allItems()) if (item !== own) dirs.push(contextDir(item.dir));
+  return dirs;
 }

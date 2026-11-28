@@ -45,6 +45,12 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   }),
   /** Files-touched chip clicked (S-23): `file` is the chip's `id`; the host opens its diff. */
   z.strictObject({ type: z.literal('openFileTouched'), file: z.string().min(1).max(4096) }),
+  /** Vault-copy notice answered (S-24): Delete File (to the trash) or Keep. `id` is the notice's id. */
+  z.strictObject({
+    type: z.literal('vaultCopyAction'),
+    id: z.string().min(1).max(MAX_ID),
+    action: z.enum(['delete', 'keep']),
+  }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -188,6 +194,20 @@ export const touchedFileSchema = z.strictObject({
 });
 export type TouchedFileView = z.infer<typeof touchedFileSchema>;
 
+/**
+ * A red "vault content copied to <path>" notice (S-24): a file that changed
+ * during the turn holds vault content. `pending` shows Delete File / Keep.
+ */
+export const vaultCopySchema = z.strictObject({
+  id: z.string(),
+  /** Shown: relative to the repo, platform separators. */
+  path: z.string(),
+  /** Why, e.g. "copies vault file ticket.md". */
+  reason: z.string(),
+  state: z.enum(['pending', 'deleted', 'kept', 'deleteFailed']),
+});
+export type VaultCopyView = z.infer<typeof vaultCopySchema>;
+
 export const modelOptionSchema = z.strictObject({ id: z.string(), label: z.string() });
 export type ModelOption = z.infer<typeof modelOptionSchema>;
 
@@ -225,6 +245,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   }),
   /** Files touched by the session so far, first-touched order (S-23); re-sent whole on every change. */
   z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
+  /** A vault-copy notice (S-24), added or updated by `id`. */
+  z.strictObject({ type: z.literal('vaultCopy'), notice: vaultCopySchema }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 

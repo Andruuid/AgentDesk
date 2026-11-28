@@ -60,6 +60,39 @@ describe('PermissionBroker', () => {
     expect(await broker.request({ ...edit, path: 'vault/x.md' })).toBe('allow');
   });
 
+  it('awaits async flaggers; a flagged request still prompts while "Always" is active (S-24 AC4)', async () => {
+    const { broker, events } = setup();
+    const first = broker.request(edit);
+    broker.respond('s1:p1', 'allowAlways');
+    await first;
+    broker.addFlagger(async (r) => (r.content?.includes('secret') ? 'copies vault file ticket.md' : undefined));
+    expect(await broker.request({ ...edit, content: 'fine' })).toBe('allow');
+    expect(events.at(-1)).toMatchObject({ type: 'permissionResolved', by: 'rule' });
+    const flagged = broker.request({ ...edit, content: 'the secret' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events.at(-1)).toMatchObject({
+      type: 'permission',
+      flag: 'copies vault file ticket.md',
+      canAlwaysAllow: false,
+    });
+    broker.respond(broker.pendingIds[0]!, 'allowAlways');
+    expect(await flagged).toBe('allow');
+  });
+
+  it('a failing flagger flags the request instead of approving it', async () => {
+    const { broker, events } = setup();
+    broker.addFlagger(() => {
+      throw new Error('boom');
+    });
+    void broker.request(edit);
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'could not be checked for vault content' });
+    const { broker: b2, events: e2 } = setup();
+    b2.addFlagger(() => Promise.reject(new Error('boom')));
+    void b2.request(edit);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(e2.at(-1)).toMatchObject({ type: 'permission', flag: 'could not be checked for vault content' });
+  });
+
   it('dispose (panel closed) and cancelPending (Stop) resolve pending requests as denied', async () => {
     const { broker } = setup();
     const a = broker.request(edit);
