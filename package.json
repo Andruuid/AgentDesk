@@ -198,6 +198,12 @@
         "title": "Switch to Work Item",
         "category": "AgentDesk",
         "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "agentdesk.search",
+        "title": "Search",
+        "category": "AgentDesk",
+        "icon": "$(search)"
       }
     ],
     "keybindings": [
@@ -205,6 +211,11 @@
         "command": "agentdesk.quickSwitch",
         "key": "ctrl+alt+p",
         "mac": "cmd+alt+p"
+      },
+      {
+        "command": "agentdesk.search",
+        "key": "ctrl+alt+f",
+        "mac": "cmd+alt+f"
       }
     ],
     "menus": {

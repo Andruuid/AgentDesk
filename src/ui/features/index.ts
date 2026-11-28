@@ -28,6 +28,7 @@ import { labelsFeature } from './labels';
 import { notificationsFeature } from './notifications';
 import { projectsFeature } from './projects';
 import { repoContextFeature } from './repoContext';
+import { searchFeature } from './search';
 import { sessionsFeature } from './sessions';
 import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
@@ -123,6 +124,7 @@ const FEATURES: readonly Feature[] = [
   ticketItemsFeature,
   branchDetectionFeature,
   switcherFeature,
+  searchFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
