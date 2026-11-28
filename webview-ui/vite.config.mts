@@ -17,6 +17,7 @@ const WEBVIEWS = {
   chat: 'src/chat/main.tsx',
   board: 'src/board/main.tsx',
   item: 'src/item/main.tsx',
+  settings: 'src/settings/main.tsx',
 } as const;
 
 export default defineConfig(({ mode }) => {

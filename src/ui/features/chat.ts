@@ -103,6 +103,12 @@ interface Services {
   readonly fingerprints: VaultFingerprints;
 }
 
+let activeRegistry: ProviderRegistry | undefined;
+/** The chat's provider registry (for the settings page's status and model lists); undefined before chat activated. */
+export function chatProviderRegistry(): ProviderRegistry | undefined {
+  return activeRegistry;
+}
+
 export const chatFeature: Feature = {
   id: 'chat',
   activate(ctx) {
@@ -119,6 +125,7 @@ export const chatFeature: Feature = {
       controllers: new Set(),
       fingerprints: new VaultFingerprints({ warn: (m) => ctx.log.warn(m) }),
     };
+    activeRegistry = s.registry; // read by the settings page (features/settings.ts)
     ctx.extension.subscriptions.push(
       s.editors,
       vscode.commands.registerCommand(NEW_SESSION_COMMAND, (node?: AgentDeskNode | NewSessionRequest) =>

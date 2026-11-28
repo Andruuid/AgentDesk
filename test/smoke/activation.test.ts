@@ -54,6 +54,7 @@ describe('AgentDesk activation', () => {
       'agentdesk.clearTreeFilter',
       'agentdesk.openInClaudeAgent',
       'agentdesk.openExternalSession',
+      'agentdesk.openSettings',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }
