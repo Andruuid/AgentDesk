@@ -15,19 +15,30 @@
 // pins (checked with the file re-read, so on item.md / context/ changes).
 // S-14: drops — VS Code Explorer URIs go to ItemContextActions.addPaths
 // (the "Add Files…" copy path); OS files stream in chunks (itemDrop.ts).
-// Later slices append here: S-26 handoff / Continue / files touched.
+// S-26: "Continue" runs CONTINUE_ITEM_COMMAND (features/handoff.ts); a
+// files-touched row opens the diff of the newest session that touched the
+// file (S-23 openTouchedFile), after checking the path against the catalog.
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { missingPins } from '../../core/context/pins';
-import { affectsItemFiles, buildItemView, readItemFiles, type ItemFiles } from '../../core/item/itemDetails';
+import {
+  affectsItemFiles,
+  buildItemView,
+  filesTouchedAcrossSessions,
+  itemBaseDir,
+  readItemFiles,
+  type ItemFiles,
+} from '../../core/item/itemDetails';
 import type { LiveStatusSource } from '../../core/session/liveStatus';
 import type { CatalogReader } from '../../core/vault/catalog';
 import { itemLabel } from '../../core/vault/itemRepo';
 import { pathKey } from '../../core/vault/sessionRepo';
 import { type ItemHostToWebview, type ItemWebviewToHost, parseItemWebviewMessage } from '../../shared/protocol/item';
 import { insertAtCursor, type LastEditorTracker } from '../chat/insertAtCursor';
+import { openTouchedFile, snapshotStoreFor } from '../diff/snapshotContentProvider';
 import type { ItemContextActions } from '../features/contextFiles';
+import { CONTINUE_ITEM_COMMAND } from '../features/handoff';
 import { OPEN_SESSION_COMMAND } from '../tree/nodes/sessionNode';
 import { themeKind } from './boardPanel';
 import { ItemDropReceiver } from './itemDrop';
@@ -228,6 +239,12 @@ export class ItemPanel implements vscode.Disposable {
       case 'editNotes':
         void this.editNotes();
         return;
+      case 'continue':
+        void vscode.commands.executeCommand(CONTINUE_ITEM_COMMAND, this.itemId);
+        return;
+      case 'openTouchedFile':
+        void this.openTouched(msg.path);
+        return;
       case 'addFiles':
         void this.o.actions.addFiles(this.itemId);
         return;
@@ -293,6 +310,29 @@ export class ItemPanel implements vscode.Disposable {
       );
     }
     if (paths.length) await this.o.actions.addPaths(this.itemId, paths);
+  }
+
+  /** S-26: the diff of `file` for the newest session of this item that touched it. */
+  private async openTouched(file: string): Promise<void> {
+    const { catalog } = this.o;
+    const item = catalog.item(this.itemId);
+    if (!item) return;
+    const sessions = catalog.sessionsOfItem(item.id);
+    const row = filesTouchedAcrossSessions(sessions, itemBaseDir(item, catalog.project(item.projectSlug))).find(
+      (f) => f.path !== undefined && pathKey(f.path) === pathKey(file),
+    );
+    const latest = row && sessions.find((s) => s.file === row.sessions[0]!.file);
+    if (!row?.path || !latest) {
+      this.o.log.warn(`Item panel: ${file} is not a file touched by ${this.itemId}, not opened`);
+      return;
+    }
+    try {
+      await openTouchedFile(snapshotStoreFor(this.o.extension, this.o.log), latest.id, row.path, row.label);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.o.log.error(`Item panel: cannot open the diff of ${row.path}`, err);
+      void vscode.window.showErrorMessage(`AgentDesk: cannot open the diff of ${row.label}. ${message}`);
+    }
   }
 
   private async editNotes(): Promise<void> {

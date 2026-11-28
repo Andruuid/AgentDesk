@@ -28,7 +28,10 @@ export function ChatApp({ post }: ChatAppProps) {
         console.warn('AgentDesk chat: ignored a malformed message', parsed.error);
         return;
       }
-      dispatch(parsed.message);
+      const msg = parsed.message;
+      // S-26 Continue: pre-fill an empty message box; never overwrite what the user typed.
+      if (msg.type === 'draft') return setDraft((d) => (d.trim() ? d : msg.text));
+      dispatch(msg);
     };
     window.addEventListener('message', onMessage);
     post({ type: 'ready' });
@@ -64,6 +67,8 @@ export function ChatApp({ post }: ChatAppProps) {
             post({ type: 'setModel', model });
           }}
           onMakeDefault={(model) => post({ type: 'setDefaultModel', model })}
+          wrapUp={state.wrapUp}
+          onWrapUp={() => post({ type: 'wrapUp' })}
         />
         <main className="chat-messages" aria-live="polite">
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}

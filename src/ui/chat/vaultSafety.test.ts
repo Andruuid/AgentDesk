@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { runGit } from '../../core/git/gitExec';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
@@ -15,30 +15,48 @@ const ticket = Array.from(
   (_, i) => `Ticket line ${i + 1}: keep the basket after the session expired.`,
 ).join('\n');
 
+let template: string;
 let tmp: string;
 let repo: string;
 let vault: string;
 let ctxDir: string;
+
+// One committed repo for the whole file, copied per test: three `git`
+// spawns per test were the slow part under a loaded parallel run.
+beforeAll(async () => {
+  template = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentdesk-vsafe-tpl-')));
+  await fs.mkdir(path.join(template, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(template, 'readme.md'), 'hello\n');
+  await fs.writeFile(path.join(template, 'docs', '.keep'), '');
+  execFileSync('git', ['init', '-q', template], { windowsHide: true });
+  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'add', '.'], { cwd: template });
+  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'commit', '-q', '-m', 'i'], {
+    cwd: template,
+  });
+});
+
+afterAll(async () => {
+  await fs.rm(template, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentdesk-vsafe-')));
   repo = path.join(tmp, 'repo');
   vault = path.join(tmp, 'vault');
   ctxDir = path.join(vault, 'projects', 'p', 'items', 'i', 'context');
-  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.cp(template, repo, { recursive: true });
   await fs.mkdir(ctxDir, { recursive: true });
   await fs.writeFile(path.join(ctxDir, 'ticket.md'), ticket.replace(/\n/g, '\r\n'));
-  await fs.writeFile(path.join(repo, 'readme.md'), 'hello\n');
-  execFileSync('git', ['init', '-q', repo], { windowsHide: true });
-  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'add', '.'], { cwd: repo });
-  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'commit', '-q', '-m', 'i'], {
-    cwd: repo,
-  });
 });
 
 afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
 });
+
+/** Waits (without a fixed delay) until `cond` holds; the test's own timeout bounds it. */
+async function until(cond: () => boolean): Promise<void> {
+  while (!cond()) await new Promise((r) => setImmediate(r));
+}
 
 function setup(cwd: string | undefined = repo) {
   const events: AgentEvent[] = [];
@@ -74,7 +92,7 @@ describe('VaultSafetyModule', () => {
       path: path.join(repo, 'a.ts'),
       content: 'x',
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await until(() => broker.pendingIds.length > 0); // the content check is async
     broker.respond(broker.pendingIds[0]!, 'allowAlways');
     await first;
     const intoVault = broker.request({
@@ -93,7 +111,7 @@ describe('VaultSafetyModule', () => {
       path: path.join(repo, 'docs', 'ticket.md'),
       content: ticket,
     });
-    await new Promise((r) => setTimeout(r, 50));
+    await until(() => broker.pendingIds.length > 0);
     expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'copies vault file ticket.md' });
     broker.respond(broker.pendingIds[0]!, 'allow');
     expect(await copy).toBe('allow');
@@ -121,7 +139,7 @@ describe('VaultSafetyModule', () => {
       state: 'pending',
     });
     m.onWebviewMessage({ type: 'vaultCopyAction', id: n!.id, action: 'delete' });
-    await new Promise((r) => setTimeout(r, 20));
+    await until(() => posts.at(-1)?.type === 'vaultCopy' && JSON.stringify(posts.at(-1)).includes('"deleted"'));
     expect(trashed).toHaveLength(1);
     expect(posts.at(-1)).toMatchObject({ type: 'vaultCopy', notice: { id: n!.id, state: 'deleted' } });
     // Reload re-posts the notice.

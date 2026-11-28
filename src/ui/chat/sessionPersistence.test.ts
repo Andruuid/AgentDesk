@@ -56,10 +56,9 @@ async function exchange(p: SessionPersistence, user: string, reply: string, n: n
     { type: 'done', reason: 'completed', text: reply },
   ];
   for (const e of events) p.onEvent(e);
-  await settle();
+  // Deterministic: waits for the turn-end save itself (and the title request), not for a fixed delay.
+  await p.whenSaved();
 }
-
-const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 50));
 
 describe('SessionPersistence', () => {
   it('saves at turn end, titles after the first exchange and renames the file; the tree sees it', async () => {
@@ -70,7 +69,7 @@ describe('SessionPersistence', () => {
     expect(writer.file).toBeUndefined(); // nothing written mid-turn
     p.onEvent({ type: 'message', messageId: 'm1', text: 'Sure.' });
     p.onEvent({ type: 'done', reason: 'completed' });
-    await settle();
+    await p.whenSaved();
     expect(titles).toEqual(['Hello there, please look at the', 'Checkout discount rule analysis please now']);
     expect(path.basename(writer.file!)).toMatch(/^\d{4}-\d\d-\d\d-\d{4}-checkout-discount-rule-analysis-please\.md$/);
     expect(await fs.readdir(inboxSessionsDir(root))).toHaveLength(1);
@@ -136,7 +135,7 @@ describe('SessionPersistence', () => {
       { type: 'done', reason: 'completed' },
     ] as AgentEvent[])
       p.onEvent(e);
-    await settle();
+    await p.whenSaved();
     const raw = await fs.readFile(writer.file!, 'utf8');
     expect(raw).toContain('"attachments":["@src/checkout.ts","#ticket.md"]');
     const parsed = await readSession(writer.file!);

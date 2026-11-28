@@ -20,19 +20,25 @@ function setup(stored: string[] = [], files = new Map<string, string>()) {
   };
   const posts: HostToWebview[] = [];
   const opened: string[] = [];
+  // Resolves on the first diff opened, so tests wait for it instead of a fixed delay.
+  let openedOnce!: () => void;
+  const firstOpen = new Promise<void>((r) => (openedOnce = r));
   const m = new FilesTouchedModule({
     doc,
     store,
     cwd,
     view: { post: (msg) => posts.push(msg) },
-    open: async (file) => void opened.push(file),
+    open: async (file) => {
+      opened.push(file);
+      openedOnce();
+    },
     log: { error: () => undefined },
   });
   const lastFiles = () => {
     const last = posts.filter((p) => p.type === 'filesTouched').at(-1);
     return last?.type === 'filesTouched' ? last.files : undefined;
   };
-  return { m, doc, store, posts, opened, lastFiles, files };
+  return { m, doc, store, posts, opened, firstOpen, lastFiles, files };
 }
 
 const edit = (file: string, before: string | undefined, after: string) =>
@@ -47,7 +53,7 @@ const edit = (file: string, before: string | undefined, after: string) =>
 
 describe('files touched chat module', () => {
   it('records each applied edit once, with the first snapshot as baseline, and posts chips', async () => {
-    const { m, doc, store, lastFiles, opened } = setup();
+    const { m, doc, store, lastFiles, opened, firstOpen } = setup();
     await m.ready();
     const a = path.join(cwd, 'src', 'a.ts');
     const n = path.join(cwd, 'new.ts');
@@ -61,8 +67,8 @@ describe('files touched chat module', () => {
       { id: 'new.ts', label: 'new.ts', created: true },
     ]);
     m.onWebviewMessage({ type: 'openFileTouched', file: 'src/a.ts' });
-    m.onWebviewMessage({ type: 'openFileTouched', file: 'unknown.ts' });
-    await new Promise((r) => setTimeout(r, 0));
+    m.onWebviewMessage({ type: 'openFileTouched', file: 'unknown.ts' }); // ignored synchronously
+    await firstOpen;
     expect(opened).toEqual([a]);
     expect(await store.baseline('s1', a)).toEqual({ kind: 'text', text: 'v1\n' });
     expect(await store.baseline('s1', n)).toEqual({ kind: 'new' });

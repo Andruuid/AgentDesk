@@ -2,7 +2,8 @@
 // icon), item key/title and phase, the session title, provider and model,
 // with a model picker when the provider lists models. Picking a model
 // applies to the next message; "Make project default" writes the project's
-// `defaultModel`. S-26 adds the handoff actions here.
+// `defaultModel`. S-26: "Wrap Up" (summary into the session and the item's
+// handoff.md), shown when the provider can summarize.
 
 import { useEffect, useState } from 'react';
 import type { ChatHeaderInfo } from '../../../src/shared/protocol/chat';
@@ -38,6 +39,9 @@ export interface ChatHeaderProps {
   readOnly: boolean;
   onPickModel(model: string): void;
   onMakeDefault(model: string): void;
+  /** S-26; undefined = no Wrap Up button. */
+  wrapUp?: { available: boolean; running: boolean };
+  onWrapUp?(): void;
 }
 
 export function ChatHeader(p: ChatHeaderProps) {
@@ -100,6 +104,17 @@ export function ChatHeader(p: ChatHeaderProps) {
             onClick={() => current && p.onMakeDefault(current)}
           >
             Make project default
+          </button>
+        )}
+        {p.wrapUp?.available && !p.readOnly && (
+          <button
+            type="button"
+            className="secondary chat-wrap-up"
+            title="Summarize this session (done, open questions, next steps) into the session and the work item's handoff.md"
+            disabled={p.wrapUp.running}
+            onClick={() => p.onWrapUp?.()}
+          >
+            {p.wrapUp.running ? 'Wrapping up…' : 'Wrap Up'}
           </button>
         )}
         {p.status === 'error' && <span className="chat-status chat-status-error">Error</span>}

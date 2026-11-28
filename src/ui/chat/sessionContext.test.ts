@@ -91,6 +91,24 @@ describe('itemPlace (S-20)', () => {
     expect(!r.ok && r.message).toMatch(/Shop Backend.*Edit Project/);
   });
 
+  it('puts handoff.md into the system context of a new session, before the pins (S-26 AC3)', async () => {
+    const item = (await readItemEntry(root, 'shop', 'SHOP-482-checkout'))!;
+    let r = await itemPlace(item, project([repo]));
+    expect(r.ok && r.place.systemContext).not.toContain('Handoff');
+    await fs.writeFile(
+      path.join(itemDir, 'handoff.md'),
+      '---\r\nsession: s1\r\nsessionTitle: Rounding\r\ncreated: 2026-11-20T10:00:00.000Z\r\n---\r\n\r\n# Handoff\r\n\r\n## Next steps\r\n- Add the cap test\r\n',
+    );
+    await writeItem('pinned: ["vault:context/ticket.md"]\n');
+    r = await itemPlace((await readItemEntry(root, 'shop', 'SHOP-482-checkout'))!, project([repo]));
+    const ctx = r.ok ? r.place.systemContext : '';
+    expect(ctx).toContain('## Handoff from the last session');
+    expect(ctx).toContain('Where the last session ("Rounding" on 2026-11-20) left off:');
+    expect(ctx).toContain('### Next steps\n- Add the cap test');
+    expect(ctx).not.toContain('session: s1');
+    expect(ctx.indexOf('Handoff from the last session')).toBeLessThan(ctx.indexOf('Pinned file:'));
+  });
+
   it('Inbox sessions get the given folder and no context', () => {
     expect(inboxPlace('C:\\work')).toEqual({ cwd: 'C:\\work', extraReadDirs: [], systemContext: '', notices: [] });
   });

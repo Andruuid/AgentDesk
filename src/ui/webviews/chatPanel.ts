@@ -26,7 +26,8 @@ export type SessionMessage = Extract<
       | 'permission'
       | 'openFileTouched'
       | 'vaultCopyAction'
-      | 'mentionQuery';
+      | 'mentionQuery'
+      | 'wrapUp';
   }
 >;
 

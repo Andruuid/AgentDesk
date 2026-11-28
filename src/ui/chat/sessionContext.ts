@@ -10,13 +10,16 @@
 //
 // Reads `item.md` and lists `context/` once per session start / resume,
 // never on render. Pinned files (S-13, core/context/pins.ts) are read here
-// too and come right after the item's own sections; S-26 (`handoff.md`)
-// adds its sections through `extraSections`.
+// too and come right after the item's own sections. S-26: the item's
+// `handoff.md` (core/workflow/handoff.ts) is read here as well and goes
+// between the item's sections and the pins, so every new (and resumed)
+// session in the item starts with it.
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { pinnedContextSections } from '../../core/context/pins';
-import { buildSystemContext, type ContextSection } from '../../core/context/systemContext';
+import { buildSystemContext, type ContextSection, handoffSection } from '../../core/context/systemContext';
+import { parseHandoff, readHandoff } from '../../core/workflow/handoff';
 import { isAtomicTempFile } from '../../core/vault/atomicWrite';
 import { splitFrontMatter } from '../../core/vault/frontMatter';
 import { CONTEXT_DIR, type ItemEntry } from '../../core/vault/itemRepo';
@@ -67,9 +70,10 @@ export async function itemPlace(
     if (!(await isDirectory(cwd))) notices.push(`The repository folder ${cwd} does not exist.`);
   }
   const contextDir = path.join(item.dir, CONTEXT_DIR);
-  const [notes, contextFiles, pinned] = await Promise.all([
+  const [notes, contextFiles, handoff, pinned] = await Promise.all([
     readNotes(item.file),
     listContextFiles(contextDir),
+    readHandoff(item.dir),
     // S-13: pinned files' contents, after the item's own sections.
     pinnedContextSections(item.item?.pinned ?? [], {
       itemDir: item.dir,
@@ -87,9 +91,18 @@ export async function itemPlace(
       contextFiles,
       contextDir: contextFiles.length ? contextDir : undefined,
     },
-    [...pinned, ...(opts.extraSections ?? [])],
+    [...handoffSections(handoff), ...pinned, ...(opts.extraSections ?? [])],
   );
   return { ok: true, place: { cwd, extraReadDirs: [contextDir], systemContext, notices } };
+}
+
+/** S-26: `handoff.md` as a context section: its body without the `# Handoff` title, headings one level down. */
+function handoffSections(text: string | undefined): ContextSection[] {
+  if (text === undefined) return [];
+  const h = parseHandoff(text);
+  const body = h.body.replace(/^# Handoff[ \t]*\n+/, '').replace(/^(#{1,5}) /gm, '#$1 ');
+  const section = handoffSection(body, { sessionTitle: h.sessionTitle, created: h.created });
+  return section ? [section] : [];
 }
 
 /** The body of `item.md` (the notes); '' when the file can't be read. */

@@ -186,6 +186,18 @@
         "command": "agentdesk.createRepoLocalContext",
         "title": "Create Repo-Local Context Folder",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.wrapUp",
+        "title": "Wrap Up",
+        "category": "AgentDesk",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "agentdesk.continueItem",
+        "title": "Continue",
+        "category": "AgentDesk",
+        "icon": "$(debug-continue)"
       }
     ],
     "menus": {
@@ -317,6 +329,16 @@
           "command": "agentdesk.restore",
           "when": "view == agentdesk.tree && viewItem =~ /^archive.(project|item|session)$/",
           "group": "8_archive@0"
+        },
+        {
+          "command": "agentdesk.wrapUp",
+          "when": "view == agentdesk.tree && (viewItem == session || viewItem == session.live)",
+          "group": "3_context@2"
+        },
+        {
+          "command": "agentdesk.continueItem",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "1_open@1"
         }
       ],
       "explorer/context": [
@@ -331,6 +353,11 @@
           "command": "agentdesk.markSessionDone",
           "when": "activeWebviewPanelId == agentdesk.chat",
           "group": "navigation"
+        },
+        {
+          "command": "agentdesk.wrapUp",
+          "when": "activeWebviewPanelId == agentdesk.chat",
+          "group": "navigation@1"
         }
       ]
     },

@@ -6,8 +6,9 @@
 // The host pushes a whole ItemView whenever the item, its sessions, its
 // files (item.md body, context/, handoff.md) or the live status change.
 // The view has one field per panel section, so later slices append:
-// S-13 context-file actions and pins (done), S-14 drop (done), S-26 handoff /
-// Continue / files touched.
+// S-13 context-file actions and pins (done), S-14 drop (done), S-26 handoff
+// (done: `handoff` without front-matter, `continue`) and files touched
+// across sessions (`filesTouched`, `openTouchedFile`).
 //
 // Drop (S-14). A drop from VS Code's Explorer carries URIs (`dropUris`); the
 // host copies from disk like "Add Files…". A drop from the OS carries File
@@ -82,6 +83,20 @@ export const itemSessionSchema = z.strictObject({
 });
 export type ItemSession = z.infer<typeof itemSessionSchema>;
 
+/** A session that touched a file (S-26). */
+export const itemTouchedBySchema = z.strictObject({ file: filePath, title: z.string() });
+
+/** One file touched by any session of the item (S-26), listed once. */
+export const itemTouchedFileSchema = z.strictObject({
+  /** Shown: relative to the item's worktree / repo, else absolute. */
+  label: z.string(),
+  /** Absolute path; absent when it can't be resolved (no repo). Sent back by `openTouchedFile`. */
+  path: filePath.optional(),
+  /** Sessions that touched it, newest first; the first one's diff opens. */
+  sessions: z.array(itemTouchedBySchema).min(1),
+});
+export type ItemTouchedFile = z.infer<typeof itemTouchedFileSchema>;
+
 export const itemViewSchema = z.strictObject({
   /** Item id `<projectSlug>/<folder>`. */
   id,
@@ -106,8 +121,10 @@ export const itemViewSchema = z.strictObject({
   pins: z.array(itemPinSchema),
   /** Non-archived sessions, newest first. */
   sessions: z.array(itemSessionSchema),
-  /** Markdown of `handoff.md`; absent when there is none ("No handoff yet"). */
+  /** Markdown of `handoff.md` without its front-matter; absent when there is none ("No handoff yet"). */
   handoff: z.string().optional(),
+  /** S-26: files touched across all sessions of the item, sorted by label. */
+  filesTouched: z.array(itemTouchedFileSchema).max(5000).optional(),
 });
 export type ItemView = z.infer<typeof itemViewSchema>;
 
@@ -117,6 +134,13 @@ export const itemWebviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   /** Session row clicked: open it in the chat panel. */
   z.strictObject({ type: z.literal('openSession'), file: filePath }),
+  /**
+   * S-26 "Continue": with a `handoff.md`, a new session seeded with it;
+   * without, the item's last session resumes.
+   */
+  z.strictObject({ type: z.literal('continue') }),
+  /** S-26: a files-touched row clicked; the host checks the path is listed and opens the latest session's diff. */
+  z.strictObject({ type: z.literal('openTouchedFile'), path: filePath }),
   /** "Edit Notes": open `item.md` in a text editor. */
   z.strictObject({ type: z.literal('editNotes') }),
   /** Code block toolbar in the rendered notes (same as chat). */
