@@ -13,7 +13,6 @@ const card = (id: string, over: Partial<BoardCard> = {}): BoardCard => ({
   title: id,
   labels: [],
   sessionCount: 0,
-  providers: [],
   ...over,
 });
 
@@ -31,14 +30,12 @@ const model: BoardModel = {
           labels: [{ name: 'backend' }],
           branch: 'feature/shop-482',
           sessionCount: 2,
-          providers: ['claude-code', 'copilot'],
           live: 'running',
         }),
         card('web/1', {
           projectSlug: 'web',
           projectName: 'Web',
           title: 'Landing',
-          providers: ['copilot'],
           suggest: { columnId: 'review', phaseName: 'Review' },
         }),
       ],
@@ -96,7 +93,7 @@ describe('board cards and filter bar', () => {
     expect(c.textContent).toContain('2 sessions');
     expect(c.querySelector('.card-live-running')?.getAttribute('aria-label')).toBe('Running');
     expect(shown()).toEqual(['shop/482', 'web/1']);
-    expect(el('[data-column-id="done"]').textContent).toContain('1 done card hidden');
+    expect(el('[data-column-id="done"]').textContent).toContain('1 card hidden. Turn on "Show Done"');
   });
 
   it('restores the persisted filter sent by the host', async () => {
@@ -106,13 +103,11 @@ describe('board cards and filter bar', () => {
     expect(el<HTMLSelectElement>('select[aria-label="Project"]').value).toBe('web');
   });
 
-  it('filters by project, label, provider and text, posting each change for persistence', async () => {
+  it('filters by project, label and text, posting each change for persistence; no provider filter', async () => {
     await send({ type: 'model', model });
-    await choose('Provider', 'claude-code');
-    expect(shown()).toEqual(['shop/482']);
-    expect(posted.at(-1)).toEqual({ type: 'filter', filter: { provider: 'claude-code', text: '', showDone: false } });
-    await choose('Provider', '');
+    expect(container.querySelector('select[aria-label="Provider"]')).toBeNull();
     await choose('Project', 'shop');
+    expect(posted.at(-1)).toEqual({ type: 'filter', filter: { project: 'shop', text: '', showDone: false } });
     await choose('Label', 'backend');
     expect(shown()).toEqual(['shop/482']);
     await type('nomatch');

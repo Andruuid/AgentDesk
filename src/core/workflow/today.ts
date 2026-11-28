@@ -7,8 +7,9 @@
 //   needs-input first, then by title.
 // - Recent: non-archived work items with activity in the last
 //   RECENT_DAYS (3) days, newest first.
-// - Stale: non-archived work items in the Implementation or Review phase
-//   (matched like `findPhase`: by id or name, case-insensitive) with no
+// - Stale: non-archived work items in the Implementing or Validating phase
+//   (matched like `findPhase`: by id, name or alias, case-insensitive; the
+//   older names Implementation and Review count too) with no
 //   activity for STALE_DAYS (7) days or more, oldest first. An item with a
 //   live session is never stale.
 //
@@ -27,8 +28,8 @@ import type { SessionEntry } from '../vault/sessionRepo';
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const RECENT_DAYS = 3;
 export const STALE_DAYS = 7;
-/** Phases (id or name) whose items can go stale. */
-export const STALE_PHASES: readonly string[] = ['implementation', 'review'];
+/** Phases (id, name or alias) whose items can go stale; the older names cover custom phase settings. */
+export const STALE_PHASES: readonly string[] = ['implementing', 'validating', 'implementation', 'review'];
 
 export interface TodayInput {
   /** All work items (archived ones are skipped). */

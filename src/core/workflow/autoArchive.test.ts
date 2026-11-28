@@ -39,10 +39,16 @@ function item(folder: string, phase: string, daysInPhase: number, extra: Partial
 }
 
 describe('autoArchiveCandidates', () => {
-  it('takes items in Done for 15 days, not 13; 0 disables', () => {
-    const items = [item('a', 'Done', 15), item('b', 'Done', 13), item('c', 'Review', 30), item('d', 'done', 20)];
+  it('takes items in Complete for 15 days, not 13 (older "Done"/"done" count as Complete); 0 disables', () => {
+    const items = [
+      item('a', 'Done', 15),
+      item('b', 'Complete', 13),
+      item('c', 'Review', 30),
+      item('d', 'done', 20),
+      item('e', 'complete', 16),
+    ];
     const opts = { days: 14, phases, now: NOW };
-    expect(autoArchiveCandidates(items, opts).map((i) => i.folder)).toEqual(['d', 'a']);
+    expect(autoArchiveCandidates(items, opts).map((i) => i.folder)).toEqual(['d', 'e', 'a']);
     expect(autoArchiveCandidates(items, { ...opts, days: 0 })).toEqual([]);
   });
 
@@ -58,8 +64,9 @@ describe('autoArchiveCandidates', () => {
     expect(got).toEqual([]);
   });
 
-  it('Done is the phase with id "done", else the last one', () => {
-    expect(donePhase(phases)?.name).toBe('Done');
+  it('the finished phase is Complete (or a custom Done), else the last one', () => {
+    expect(donePhase(phases)?.name).toBe('Complete');
+    expect(donePhase([{ id: 'done', name: 'Done' }, { id: 'later', name: 'Later' }])?.name).toBe('Done');
     expect(
       donePhase([
         { id: 'a', name: 'A' },

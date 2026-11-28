@@ -18,7 +18,6 @@ const card = (id: string, key: string, title: string) => ({
   title,
   labels: [{ name: 'backend', color: '#58A6FF' }],
   sessionCount: 0,
-  providers: [] as string[],
 });
 
 const model: BoardModel = {
@@ -149,7 +148,7 @@ describe('board drag & drop', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('write-locked');
   });
 
-  it('Escape cancels without a move; a click posts open', async () => {
+  it('Escape cancels without a move; a click posts openChat', async () => {
     const el = cardEl('shop/482');
     el.focus();
     await key(el, 'Space');
@@ -158,7 +157,34 @@ describe('board drag & drop', () => {
     expect(posted.some((m) => m.type === 'move')).toBe(false);
     expect(cardsIn('new')).toEqual(['shop/482']);
     await act(() => cardEl('shop/482').click());
-    expect(posted.at(-1)).toEqual({ type: 'open', itemId: 'shop/482' });
+    expect(posted.at(-1)).toEqual({ type: 'openChat', itemId: 'shop/482' });
+  });
+
+  it('Enter opens the chat instead of picking the card up; a keyboard drop posts no openChat', async () => {
+    const el = cardEl('shop/482');
+    el.focus();
+    await key(el, 'Enter');
+    expect(posted.at(-1)).toEqual({ type: 'openChat', itemId: 'shop/482' });
+    posted = [];
+    await keyboardMove('shop/482', ['ArrowRight']);
+    expect(posted.map((m) => m.type)).toEqual(['move']);
+  });
+
+  it('the click that ends a pointer drag does not open the chat', async () => {
+    const el = cardEl('shop/482');
+    const pointer = (type: string, target: EventTarget, x: number) =>
+      act(() => {
+        target.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: 60 }),
+        );
+      });
+    await pointer('pointerdown', el, 20);
+    await pointer('pointermove', document, 120);
+    await pointer('pointermove', document, 320);
+    await pointer('pointerup', document, 320);
+    await act(() => el.click());
+    expect(posted.map((m) => m.type)).toContain('move');
+    expect(posted.some((m) => m.type === 'openChat')).toBe(false);
   });
 
   it('ignores malformed host messages', async () => {

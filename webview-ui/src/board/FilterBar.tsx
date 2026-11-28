@@ -7,13 +7,15 @@ export interface FilterBarProps {
   /** Cards shown / cards on the board (Done included). */
   shown: number;
   total: number;
+  /** Name of the finished column, for the "Show …" toggle (default "Done"). */
+  doneName?: string;
   /** S-16: the search index could not be asked; only metadata matched. */
   notReady?: boolean;
   onChange(filter: BoardFilter): void;
 }
 
 /**
- * Project, label, provider, search box and "Show Done" (S-11). S-16: the box takes the
+ * Project, label, search box and "Show Complete" (S-11; the provider filter is gone). S-16: the box takes the
  * full search syntax (answered by the host from catalog and index) and "Show archived".
  */
 export const FilterBar = memo(function FilterBar({
@@ -21,6 +23,7 @@ export const FilterBar = memo(function FilterBar({
   options,
   shown,
   total,
+  doneName = 'Done',
   notReady,
   onChange,
 }: FilterBarProps) {
@@ -28,7 +31,7 @@ export const FilterBar = memo(function FilterBar({
     patch: Pick<BoardFilter, 'text'> | Pick<BoardFilter, 'showDone'> | Pick<BoardFilter, 'showArchived'>,
   ): void => onChange({ ...filter, ...patch });
   // Empty selections are absent, not "".
-  const select = (key: 'project' | 'label' | 'provider', value: string): void => {
+  const select = (key: 'project' | 'label', value: string): void => {
     const next: BoardFilter = { ...filter };
     if (value) next[key] = value;
     else delete next[key];
@@ -52,14 +55,6 @@ export const FilterBar = memo(function FilterBar({
           </option>
         ))}
       </select>
-      <select aria-label="Provider" value={filter.provider ?? ''} onChange={(e) => select('provider', e.target.value)}>
-        <option value="">All providers</option>
-        {options.providers.map((p) => (
-          <option key={p} value={p}>
-            {p}
-          </option>
-        ))}
-      </select>
       <input
         type="search"
         aria-label="Search"
@@ -70,7 +65,7 @@ export const FilterBar = memo(function FilterBar({
       />
       <label className="filter-done">
         <input type="checkbox" checked={filter.showDone} onChange={(e) => set({ showDone: e.target.checked })} />
-        Show Done
+        Show {doneName}
       </label>
       <label className="filter-archived">
         <input

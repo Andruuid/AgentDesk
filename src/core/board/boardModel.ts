@@ -15,17 +15,18 @@
 // Invalid `item.md` files (no parsed front-matter) are left out with a
 // warning: their phase cannot be written safely.
 //
-// S-11: cards also carry the branch, the count and providers of the item's
+// S-11: cards also carry the branch and the count of the item's
 // non-archived sessions (catalog), the live dot (LiveStatusSource; nothing
-// before S-21) and the "Move to Review?" hint (phaseHint.ts). The Done
-// column (phase id or name "done") is marked so the filter can hide it.
+// before S-21) and the "Move to Validating?" hint (phaseHint.ts). The
+// finished column (Complete, or Done, like auto-archive's `donePhase` but
+// without the last-phase fallback) is marked so the filter can hide it.
 //
 // S-16: with `includeArchived`, archived items are cards too, in the column
 // of their last `phase` (same rules as live items), flagged `archived: true`
 // (greyed, not draggable, Restore). They come after the live cards of a column.
 
 import type { BoardCard, BoardColumn, BoardLabel, BoardModel } from '../../shared/protocol/board';
-import { findPhase, type Phase } from '../model/phases';
+import { DONE_PHASES, findAnyPhase, findPhase, type Phase } from '../model/phases';
 import type { LiveStatus } from '../session/liveStatus';
 import type { SessionEntry } from '../vault/sessionRepo';
 import { reviewHint } from './phaseHint';
@@ -37,7 +38,6 @@ import type { ProjectEntry } from '../vault/vaultReader';
 
 export const UNKNOWN_COLUMN_PREFIX = 'unknown:';
 export const NO_PHASE_NAME = 'No phase';
-export const DONE_PHASE = 'done';
 
 export interface BoardInput {
   readonly phases: readonly Phase[];
@@ -89,7 +89,7 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
   }
 
   const toCard = (item: ItemEntry): BoardCard => cardOf(item, input);
-  const done = findPhase(phases, DONE_PHASE);
+  const done = findAnyPhase(phases, DONE_PHASES);
   const columns: BoardColumn[] = phases.map((p) => ({
     id: p.id,
     name: p.name,
@@ -125,7 +125,6 @@ function cardOf(item: ItemEntry, input: BoardInput): BoardCard {
   const sessions = (input.sessionsOf?.(item.id) ?? []).filter((s) => !s.archived);
   const statusOf = input.statusOf ?? (() => undefined);
   const live = liveOf(sessions.map((s) => statusOf(s.id)));
-  const providers = [...new Set(sessions.map((s) => s.provider).filter((p): p is string => !!p))].sort();
   const suggest = reviewHint({
     phases: input.phases,
     phase: item.phase,
@@ -143,7 +142,6 @@ function cardOf(item: ItemEntry, input: BoardInput): BoardCard {
     labels,
     ...optional('branch', item.item?.branch?.trim() || undefined),
     sessionCount: sessions.length,
-    providers,
     ...optional('live', live),
     ...optional('suggest', item.archived ? undefined : suggest && { columnId: suggest.id, phaseName: suggest.name }),
     ...optional('archived', item.archived ? (true as const) : undefined),

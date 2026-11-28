@@ -5,11 +5,12 @@
 // A card stays when it matches every set field:
 // - project: its projectSlug
 // - label: one of its labels (case-insensitive)
-// - provider: one of its sessions' providers (`providers`, exact)
 // - text: the TextMatcher (default: every whitespace-separated term occurs in
 //   title, key, a label or the branch, case-insensitive). S-16 swaps in a
 //   matcher backed by the search index; keep `filterColumns`' signature.
-// Cards of the Done column are hidden unless `showDone` (the column stays a
+// The provider filter was removed; a stored filter that still has `provider`
+// is read without it (parseStoredFilter). Searching `provider:` still works.
+// Cards of the Done (Complete) column are hidden unless `showDone` (the column stays a
 // drop target and says how many it hides).
 //
 // S-16: the board passes a TextMatcher backed by the search index (the host
@@ -26,7 +27,6 @@ const value = z.string().min(1).max(500);
 export const boardFilterSchema = z.strictObject({
   project: value.optional(),
   label: value.optional(),
-  provider: value.optional(),
   text: z.string().max(500),
   showDone: z.boolean(),
   /** S-16: show archived items, greyed, in their last column. Absent in filters stored before S-16. */
@@ -38,7 +38,12 @@ export const EMPTY_FILTER: BoardFilter = { text: '', showDone: false };
 
 /** A stored filter (workspaceState), or EMPTY_FILTER when missing or invalid. */
 export function parseStoredFilter(raw: unknown): BoardFilter {
-  const r = boardFilterSchema.safeParse(raw);
+  let input = raw;
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'provider' in raw) {
+    const { provider: _provider, ...rest } = raw as Record<string, unknown>;
+    input = rest;
+  }
+  const r = boardFilterSchema.safeParse(input);
   return r.success ? r.data : EMPTY_FILTER;
 }
 
@@ -73,7 +78,6 @@ export function cardMatches(card: BoardCard, filter: BoardFilter, matchText: Tex
     const label = filter.label.toLowerCase();
     if (!card.labels.some((l) => l.name.toLowerCase() === label)) return false;
   }
-  if (filter.provider && !card.providers.includes(filter.provider)) return false;
   const text = filter.text.trim();
   return !text || matchText(card, text);
 }
@@ -97,13 +101,12 @@ export function filterColumns(
 }
 
 export function isFilterActive(filter: BoardFilter): boolean {
-  return Boolean(filter.project || filter.label || filter.provider || filter.text.trim());
+  return Boolean(filter.project || filter.label || filter.text.trim());
 }
 
 export interface FilterOptions {
   readonly projects: readonly { readonly slug: string; readonly name: string }[];
   readonly labels: readonly string[];
-  readonly providers: readonly string[];
 }
 
 /**
@@ -114,21 +117,17 @@ export interface FilterOptions {
 export function filterOptions(columns: readonly BoardColumn[], filter: BoardFilter = EMPTY_FILTER): FilterOptions {
   const projects = new Map<string, string>();
   const labels = new Map<string, string>();
-  const providers = new Set<string>();
   for (const column of columns) {
     for (const card of column.cards) {
       projects.set(card.projectSlug, card.projectName);
       for (const l of card.labels) if (!labels.has(l.name.toLowerCase())) labels.set(l.name.toLowerCase(), l.name);
-      for (const p of card.providers) providers.add(p);
     }
   }
   if (filter.project && !projects.has(filter.project)) projects.set(filter.project, filter.project);
   if (filter.label && !labels.has(filter.label.toLowerCase())) labels.set(filter.label.toLowerCase(), filter.label);
-  if (filter.provider) providers.add(filter.provider);
   const byText = (a: string, b: string): number => a.localeCompare(b, undefined, { sensitivity: 'base' });
   return {
     projects: [...projects].map(([slug, name]) => ({ slug, name })).sort((a, b) => byText(a.name, b.name)),
     labels: [...labels.values()].sort(byText),
-    providers: [...providers].sort(byText),
   };
 }

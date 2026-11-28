@@ -14,7 +14,6 @@ const card = (id: string, over: Partial<BoardCard> = {}): BoardCard => ({
   title: id,
   labels: [],
   sessionCount: 0,
-  providers: [],
   ...over,
 });
 

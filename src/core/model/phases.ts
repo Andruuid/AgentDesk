@@ -6,9 +6,13 @@
 // entry is invalid or duplicated, the whole setting falls back to the defaults
 // with a warning: a half-applied list would reorder the board unexpectedly.
 //
-// `item.md` stores the phase by name (`phase: Implementation`). Matching is
-// case-insensitive against name and id, so hand edits like `phase: review`
-// still match. A value that matches nothing ("QA") is kept as-is and shown
+// `item.md` stores the phase by name (`phase: Implementing`). Matching is
+// case-insensitive against name, id and aliases, so hand edits like
+// `phase: validating` still match. The default phases carry the earlier
+// default names as aliases (Planning ← New, Analysis; Implementing ←
+// Implementation, Bugfix; Validating ← Review; Complete ← Done), so old items
+// land in the right column without a rewrite. Phases from the setting have no
+// aliases. A value that matches nothing ("QA") is kept as-is and shown
 // with a warning; the picker still works and offers the configured phases.
 
 import { DEFAULT_PHASES, type Phase } from '../vault/vaultConfig';
@@ -24,8 +28,21 @@ export interface ResolvedPhases {
 
 /** Copy of the default phases. */
 export function defaultPhases(): Phase[] {
-  return DEFAULT_PHASES.map((p) => ({ ...p }));
+  return DEFAULT_PHASES.map((p) => ({ ...p, ...(p.aliases ? { aliases: [...p.aliases] } : {}) }));
 }
+
+/**
+ * Colors and icons of the earlier default phases, so a setting that still
+ * lists them by name ("Bugfix") keeps its old look.
+ */
+const LEGACY_STYLES: readonly Pick<Phase, 'id' | 'color' | 'icon'>[] = [
+  { id: 'new', color: 'gray', icon: 'circle-large-outline' },
+  { id: 'analysis', color: 'purple', icon: 'search' },
+  { id: 'implementation', color: 'blue', icon: 'tools' },
+  { id: 'review', color: 'orange', icon: 'eye' },
+  { id: 'bugfix', color: 'red', icon: 'bug' },
+  { id: 'done', color: 'green', icon: 'check' },
+];
 
 /** Resolves the raw `agentdesk.phases` setting value. Pure. */
 export function resolvePhases(setting: unknown): ResolvedPhases {
@@ -64,7 +81,23 @@ export function resolvePhases(setting: unknown): ResolvedPhases {
 export function findPhase(phases: readonly Phase[], value: string | undefined): Phase | undefined {
   const v = value?.trim().toLowerCase();
   if (!v) return undefined;
-  return phases.find((p) => p.name.toLowerCase() === v) ?? phases.find((p) => p.id.toLowerCase() === v);
+  return (
+    phases.find((p) => p.name.toLowerCase() === v) ??
+    phases.find((p) => p.id.toLowerCase() === v) ??
+    phases.find((p) => p.aliases?.some((a) => a.toLowerCase() === v))
+  );
+}
+
+/** Ids, names or aliases of the finished phase (board's hidden column, auto-archive), first match wins. */
+export const DONE_PHASES: readonly string[] = ['complete', 'done'];
+
+/** The first of `values` (ids, names or aliases) that matches a phase. */
+export function findAnyPhase(phases: readonly Phase[], values: readonly string[]): Phase | undefined {
+  for (const v of values) {
+    const p = findPhase(phases, v);
+    if (p) return p;
+  }
+  return undefined;
 }
 
 /** Index of `value` in `phases`, or -1. Board columns and sorting use it. */
@@ -98,7 +131,9 @@ function fromName(name: string, id?: string): Phase | undefined {
   if (!n || n.length > 40) return undefined;
   const pid = (id?.trim() || slugify(n)).toLowerCase();
   if (!pid) return undefined;
-  const known = DEFAULT_PHASES.find((p) => p.id === pid || p.name.toLowerCase() === n.toLowerCase());
+  const known =
+    DEFAULT_PHASES.find((p) => p.id === pid || p.name.toLowerCase() === n.toLowerCase()) ??
+    LEGACY_STYLES.find((p) => p.id === pid || p.id === n.toLowerCase());
   return {
     id: pid,
     name: n,

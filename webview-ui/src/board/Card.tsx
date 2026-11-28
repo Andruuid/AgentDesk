@@ -5,18 +5,28 @@ import type { BoardCard } from '../../../src/shared/protocol/board';
 export interface CardProps {
   card: BoardCard;
   columnId: string;
-  onOpen(itemId: string): void;
-  /** The "Move to Review?" hint was clicked. */
+  /** Click or Enter: open the chat (archived cards: the item details). */
+  onActivate(card: BoardCard): void;
+  /** Right-click or the "⋯" button: open the card menu at a viewport position. */
+  onMenu(card: BoardCard, x: number, y: number): void;
+  /** The "Move to Validating?" hint was clicked. */
   onSuggest(itemId: string, columnId: string): void;
   /** Restore on an archived card (S-16). */
   onRestore?(itemId: string): void;
 }
 
+/** Keeps a control inside the card away from the drag listeners and the card's own handlers. */
+const own = {
+  onPointerDown: (e: { stopPropagation(): void }) => e.stopPropagation(),
+  onKeyDown: (e: { stopPropagation(): void }) => e.stopPropagation(),
+};
+
 /**
  * A draggable card. The floating copy while dragging is CardView inside DragOverlay.
  * Archived cards (S-16) are greyed, not draggable (dnd-kit drops their listeners) and offer Restore.
+ * Click and Enter activate it (BoardApp ignores the click that ends a drag); Space picks it up.
  */
-export const Card = memo(function Card({ card, columnId, onOpen, onSuggest, onRestore }: CardProps) {
+export const Card = memo(function Card({ card, columnId, onActivate, onMenu, onSuggest, onRestore }: CardProps) {
   const archived = card.archived === true;
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: card.id,
@@ -31,15 +41,40 @@ export const Card = memo(function Card({ card, columnId, onOpen, onSuggest, onRe
       data-archived={archived || undefined}
       {...attributes}
       {...listeners}
-      onClick={() => onOpen(card.id)}
+      onKeyDown={(e) => {
+        (listeners?.onKeyDown as ((event: typeof e) => void) | undefined)?.(e);
+        if (e.key === 'Enter' && !isDragging && e.target === e.currentTarget) {
+          e.preventDefault();
+          onActivate(card);
+        }
+      }}
+      onClick={() => onActivate(card)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(card, e.clientX, e.clientY);
+      }}
     >
       <CardView card={card} onSuggest={onSuggest} />
+      <button
+        type="button"
+        className="card-more"
+        aria-label="More actions"
+        title="More actions"
+        aria-haspopup="menu"
+        {...own}
+        onClick={(e) => {
+          e.stopPropagation();
+          const r = e.currentTarget.getBoundingClientRect();
+          onMenu(card, r.left, r.bottom);
+        }}
+      >
+        ⋯
+      </button>
       {archived && onRestore && (
         <button
           type="button"
           className="card-restore secondary"
-          onPointerDown={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          {...own}
           onClick={(e) => {
             e.stopPropagation();
             onRestore(card.id);
@@ -102,8 +137,7 @@ export function CardView({ card, onSuggest }: { card: BoardCard; onSuggest?: Car
           type="button"
           className="card-hint"
           // Keep the click away from the card's drag listeners and its open handler.
-          onPointerDown={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          {...own}
           onClick={(e) => {
             e.stopPropagation();
             onSuggest(card.id, card.suggest!.columnId);

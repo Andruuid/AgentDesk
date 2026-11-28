@@ -59,12 +59,10 @@ describe('createProject', () => {
     const config = JSON.parse(await fs.readFile(path.join(root, 'agentdesk.json'), 'utf8'));
     expect(config).toEqual({ schemaVersion: 1, labels: [], phases: DEFAULT_PHASES });
     expect(config.phases.map((p: { name: string }) => p.name)).toEqual([
-      'New',
-      'Analysis',
-      'Implementation',
-      'Review',
-      'Bugfix',
-      'Done',
+      'Planning',
+      'Implementing',
+      'Validating',
+      'Complete',
     ]);
     expect((await fs.readdir(created.dir)).sort()).toEqual(['project.md']);
     expect((await fs.readdir(root)).sort()).toEqual(['agentdesk.json', 'projects']);

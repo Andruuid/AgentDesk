@@ -1,18 +1,20 @@
 import { useDroppable } from '@dnd-kit/core';
 import { memo } from 'react';
 import type { FilteredColumn } from '../../../src/shared/boardFilter';
+import type { BoardCard } from '../../../src/shared/protocol/board';
 import { Card } from './Card';
 
 export interface ColumnProps {
   column: FilteredColumn;
   index: number;
-  onOpen(itemId: string): void;
+  onActivate(card: BoardCard): void;
+  onMenu(card: BoardCard, x: number, y: number): void;
   onSuggest(itemId: string, columnId: string): void;
   onRestore(itemId: string): void;
 }
 
 /** One phase column; a drop target unless it collects unknown phases. */
-export const Column = memo(function Column({ column, index, onOpen, onSuggest, onRestore }: ColumnProps) {
+export const Column = memo(function Column({ column, index, onActivate, onMenu, onSuggest, onRestore }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id, disabled: column.unknown });
   return (
     <section
@@ -29,7 +31,8 @@ export const Column = memo(function Column({ column, index, onOpen, onSuggest, o
       {column.unknown && <p className="column-note">Unknown phase. Drag cards to a phase to fix them.</p>}
       {column.hiddenDone > 0 && (
         <p className="column-note">
-          {column.hiddenDone} done {column.hiddenDone === 1 ? 'card' : 'cards'} hidden. Turn on "Show Done" to see them.
+          {column.hiddenDone} {column.hiddenDone === 1 ? 'card' : 'cards'} hidden. Turn on "Show {column.name}" to see
+          them.
         </p>
       )}
       <div className="column-cards">
@@ -38,7 +41,8 @@ export const Column = memo(function Column({ column, index, onOpen, onSuggest, o
             key={card.id}
             card={card}
             columnId={column.id}
-            onOpen={onOpen}
+            onActivate={onActivate}
+            onMenu={onMenu}
             onSuggest={onSuggest}
             onRestore={onRestore}
           />

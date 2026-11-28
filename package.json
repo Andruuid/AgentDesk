@@ -503,7 +503,7 @@
           "type": "array",
           "default": [],
           "scope": "window",
-          "markdownDescription": "Work item phases, in board order. Each entry is a name (`\"Review\"`) or `{ \"name\": \"Review\", \"color\": \"orange\", \"icon\": \"eye\" }`. Empty means the defaults: New, Analysis, Implementation, Review, Bugfix, Done. If any entry is invalid, the defaults are used.",
+          "markdownDescription": "Work item phases, in board order. Each entry is a name (`\"Validating\"`) or `{ \"name\": \"Validating\", \"color\": \"orange\", \"icon\": \"eye\" }`. Empty means the defaults: Planning, Implementing, Validating, Complete. With the defaults, items that still carry an older phase name sit in the matching column (New and Analysis in Planning, Implementation and Bugfix in Implementing, Review in Validating, Done in Complete). If any entry is invalid, the defaults are used.",
           "items": {
             "anyOf": [
               {
@@ -557,7 +557,7 @@
           "default": 14,
           "minimum": 0,
           "scope": "window",
-          "markdownDescription": "Work items in the Done phase for longer than this many days are moved to the archive once a day (with an Undo). `0` turns auto-archive off."
+          "markdownDescription": "Work items in the Complete phase (or Done) for longer than this many days are moved to the archive once a day (with an Undo). `0` turns auto-archive off."
         },
         "agentdesk.allowRepoLocalContext": {
           "type": "boolean",

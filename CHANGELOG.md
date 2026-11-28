@@ -22,8 +22,14 @@ on the Copilot plan" (S-39 to S-41) is parked until after v1.
   needs-input badge.
 - Projects, work items, labels and phases: create, edit, rename, change phase,
   label colors, configurable phases.
-- Kanban board with drag-and-drop between phases, filters, search, show Done
-  and show archived, live dots and a "Move to Review?" hint.
+- Kanban board with drag-and-drop between phases, project and label filters,
+  search, show Complete and show archived, live dots, a "Move to Validating?"
+  hint and a zoom slider (also Ctrl/Cmd + wheel). A card click opens the
+  item's latest chat (or starts one); right-click or "⋯" has New session,
+  Item details… and Move to.
+- Default phases Planning, Implementing, Validating, Complete; items with the
+  earlier default names (New, Analysis, Implementation, Review, Bugfix, Done)
+  show in the matching column without a rewrite.
 - Work item panel: notes, context files (Add Files… and drag and drop),
   sessions, files touched, branch and worktree, handoff.
 - Status bar with the active work item; quick switcher (`Ctrl+Alt+P`).

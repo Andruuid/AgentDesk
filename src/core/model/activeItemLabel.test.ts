@@ -12,7 +12,7 @@ const item = {
   id: 'shop-backend/SHOP-482-checkout',
   key: 'SHOP-482' as string | undefined,
   title: 'Checkout discount codes',
-  phase: 'Implementation' as string | undefined,
+  phase: 'Implementation' as string | undefined, // an older default name: shown as Implementing
   archived: false,
   warning: undefined as string | undefined,
 };
@@ -20,14 +20,14 @@ const item = {
 describe('activeItemLabel', () => {
   it('renders icon, project, key and phase in the project color', () => {
     const v = activeItemLabel(item.id, item, project as never, phases);
-    expect(v.text).toBe('$(cart) Shop Backend › SHOP-482 · Implementation');
+    expect(v.text).toBe('$(cart) Shop Backend › SHOP-482 · Implementing');
     expect(v.color).toEqual({ kind: 'theme', id: 'agentdesk.projectColor.orange' });
     expect(v.stale).toBe(false);
   });
 
   it('uses the title without a key and the configured phase name for hand-edited case', () => {
-    const v = activeItemLabel(item.id, { ...item, key: undefined, phase: 'review' }, project as never, phases);
-    expect(v.text).toBe('$(cart) Shop Backend › Checkout discount codes · Review');
+    const v = activeItemLabel(item.id, { ...item, key: undefined, phase: 'validating' }, project as never, phases);
+    expect(v.text).toBe('$(cart) Shop Backend › Checkout discount codes · Validating');
   });
 
   it('keeps an unknown phase as written and shows "no phase" when missing', () => {
@@ -68,7 +68,7 @@ describe('activeItemLabel', () => {
 
   it('falls back to the project slug when the project is missing', () => {
     expect(activeItemLabel(item.id, item, undefined, phases).text).toBe(
-      '$(project) shop-backend › SHOP-482 · Implementation',
+      '$(project) shop-backend › SHOP-482 · Implementing',
     );
   });
 });

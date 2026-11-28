@@ -26,6 +26,12 @@ export const phaseSchema = z
     name: z.string().min(1),
     color: z.string().optional(),
     icon: z.string().optional(),
+    /**
+     * Other names this phase answers to (case-insensitive), so items written
+     * with an older phase name land in the right column without a rewrite.
+     * Only the default phases carry them.
+     */
+    aliases: z.array(z.string()).optional(),
   })
   .loose();
 export type Phase = z.infer<typeof phaseSchema>;
@@ -33,14 +39,16 @@ export type Phase = z.infer<typeof phaseSchema>;
 export const labelSchema = z.object({ name: z.string().min(1), color: z.string().optional() }).loose();
 export type Label = z.infer<typeof labelSchema>;
 
-/** Default phases (spec section 2): New → Analysis → Implementation → Review → Bugfix → Done. */
+/**
+ * Default phases: Planning → Implementing → Validating → Complete. The
+ * aliases are the earlier defaults (New → Analysis → Implementation → Review →
+ * Bugfix → Done), so existing `item.md` files keep their column.
+ */
 export const DEFAULT_PHASES: readonly Phase[] = [
-  { id: 'new', name: 'New', color: 'gray', icon: 'circle-large-outline' },
-  { id: 'analysis', name: 'Analysis', color: 'purple', icon: 'search' },
-  { id: 'implementation', name: 'Implementation', color: 'blue', icon: 'tools' },
-  { id: 'review', name: 'Review', color: 'orange', icon: 'eye' },
-  { id: 'bugfix', name: 'Bugfix', color: 'red', icon: 'bug' },
-  { id: 'done', name: 'Done', color: 'green', icon: 'check' },
+  { id: 'planning', name: 'Planning', color: 'purple', icon: 'search', aliases: ['new', 'analysis'] },
+  { id: 'implementing', name: 'Implementing', color: 'blue', icon: 'tools', aliases: ['implementation', 'bugfix'] },
+  { id: 'validating', name: 'Validating', color: 'orange', icon: 'eye', aliases: ['review'] },
+  { id: 'complete', name: 'Complete', color: 'green', icon: 'check', aliases: ['done'] },
 ];
 
 export const vaultConfigSchema = z

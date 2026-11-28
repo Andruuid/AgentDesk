@@ -43,17 +43,17 @@ describe('buildBoardModel', () => {
       input([
         item('a', { key: 'SHOP-482', title: 'Discounts', phase: 'Implementation', labels: ['backend', 'plain'] }),
         item('b', { key: 'SHOP-1', title: 'New one', phase: 'New' }),
-        item('c', { key: 'SHOP-2', title: 'Review me', phase: 'review' }),
-        item('d', { title: 'Other project', phase: 'New' }, 'web'),
+        item('c', { key: 'SHOP-2', title: 'Review me', phase: 'validating' }),
+        item('d', { title: 'Other project', phase: 'Planning' }, 'web'),
         item('e', { title: 'Old', phase: 'New', archived: true }),
       ]),
     );
     expect(warnings).toEqual([]);
-    expect(model.columns.map((c) => c.name)).toEqual(['New', 'Analysis', 'Implementation', 'Review', 'Bugfix', 'Done']);
+    expect(model.columns.map((c) => c.name)).toEqual(['Planning', 'Implementing', 'Validating', 'Complete']);
     const col = (name: string) => model.columns.find((c) => c.name === name)!;
-    expect(col('New').cards.map((c) => c.id)).toEqual(['web/d', 'shop/b']);
-    expect(col('Review').cards.map((c) => c.key)).toEqual(['SHOP-2']);
-    const card = col('Implementation').cards[0]!;
+    expect(col('Planning').cards.map((c) => c.id)).toEqual(['web/d', 'shop/b']);
+    expect(col('Validating').cards.map((c) => c.key)).toEqual(['SHOP-2']);
+    const card = col('Implementing').cards[0]!;
     expect(card).toEqual({
       id: 'shop/a',
       projectSlug: 'shop',
@@ -63,10 +63,21 @@ describe('buildBoardModel', () => {
       title: 'Discounts',
       labels: [{ name: 'backend', color: '#58A6FF' }, { name: 'plain' }],
       sessionCount: 0,
-      providers: [],
     });
-    expect(model.columns.map((c) => c.done)).toEqual([false, false, false, false, false, true]);
-    expect(col('New').cards[0]).not.toHaveProperty('color');
+    expect(model.columns.map((c) => c.done)).toEqual([false, false, false, true]);
+    expect(col('Planning').cards[0]).not.toHaveProperty('color');
+  });
+
+  it('puts items with the older default phase names in the matching new column, without warnings', () => {
+    const olds = ['New', 'Analysis', 'Implementation', 'Bugfix', 'Review', 'done'];
+    const { model, warnings } = buildBoardModel(input(olds.map((phase, i) => item(`i${i}`, { title: phase, phase }))));
+    expect(warnings).toEqual([]);
+    expect(model.columns.map((c) => [c.name, c.cards.map((x) => x.title).sort()])).toEqual([
+      ['Planning', ['Analysis', 'New']],
+      ['Implementing', ['Bugfix', 'Implementation']],
+      ['Validating', ['Review']],
+      ['Complete', ['done']],
+    ]);
   });
 
   it('uses the theme kind for colors', () => {
@@ -83,7 +94,7 @@ describe('buildBoardModel', () => {
         item('bad', undefined),
       ]),
     );
-    const tail = model.columns.slice(6);
+    const tail = model.columns.slice(4);
     expect(tail.map((c) => [c.id, c.name, c.unknown, c.cards.length])).toEqual([
       ['unknown:qa', 'QA', true, 2],
       ['unknown:', 'No phase', true, 1],
@@ -91,11 +102,11 @@ describe('buildBoardModel', () => {
     expect(warnings).toHaveLength(4);
     expect(warnings.some((w) => w.includes('"shop/bad" is not on the board'))).toBe(true);
     expect(phaseForColumn(defaultPhases(), 'unknown:qa')).toBeUndefined();
-    expect(phaseForColumn(defaultPhases(), 'review')?.name).toBe('Review');
+    expect(phaseForColumn(defaultPhases(), 'validating')?.name).toBe('Validating');
     expect(phaseForColumn(defaultPhases(), 'gone')).toBeUndefined();
   });
 
-  it('shows branch, session count, providers and the live dot from catalog and live status', () => {
+  it('shows branch, session count and the live dot from catalog and live status', () => {
     const sessions: Record<string, SessionEntry[]> = {
       'shop/a': [
         session('s1', { provider: 'claude-code' }),
@@ -118,7 +129,8 @@ describe('buildBoardModel', () => {
       return { a: cards.find((c) => c.id === 'shop/a')!, b: cards.find((c) => c.id === 'shop/b')! };
     };
     const { a, b } = build(live);
-    expect(a).toMatchObject({ branch: 'feature/shop-482', sessionCount: 2, providers: ['claude-code', 'copilot'] });
+    expect(a).toMatchObject({ branch: 'feature/shop-482', sessionCount: 2 });
+    expect(a).not.toHaveProperty('providers');
     expect(a.live).toBe('running');
     expect(b.live).toBe('running');
     expect(build({ ...live, s2: 'needs-input' }).a.live).toBe('needs-input');
@@ -127,7 +139,7 @@ describe('buildBoardModel', () => {
     expect(idle).not.toHaveProperty('suggest'); // no files touched
   });
 
-  it('suggests Review for an idle Implementation item with files touched since the phase change', () => {
+  it('suggests Validating for an idle Implementing item with files touched since the phase change', () => {
     const touched = [session('s1', { filesTouched: ['src/a.ts'], updated: '2026-11-02T00:00:00Z' })];
     const card = (status?: LiveStatus) =>
       buildBoardModel(
@@ -135,8 +147,8 @@ describe('buildBoardModel', () => {
           sessionsOf: () => touched,
           statusOf: () => status,
         }),
-      ).model.columns.find((c) => c.id === 'implementation')!.cards[0]!;
-    expect(card().suggest).toEqual({ columnId: 'review', phaseName: 'Review' });
+      ).model.columns.find((c) => c.id === 'implementing')!.cards[0]!;
+    expect(card().suggest).toEqual({ columnId: 'validating', phaseName: 'Validating' });
     expect(card('running')).not.toHaveProperty('suggest');
   });
 });
@@ -152,19 +164,19 @@ describe('buildBoardModel: archived items (S-16)', () => {
 
   it('leaves archived items out unless includeArchived', () => {
     const { model } = buildBoardModel(input(items));
-    expect(col(model, 'implementation').map((c) => c.id)).toEqual(['shop/a']);
-    expect(col(model, 'done')).toEqual([]);
+    expect(col(model, 'implementing').map((c) => c.id)).toEqual(['shop/a']);
+    expect(col(model, 'complete')).toEqual([]);
   });
 
   it('with includeArchived puts them in their last phase column, after live cards, flagged archived', () => {
     const { model, warnings } = buildBoardModel(input(items, { includeArchived: true }));
     expect(warnings).toEqual([]);
-    const impl = model.columns.find((c) => c.id === 'implementation')!.cards;
+    const impl = model.columns.find((c) => c.id === 'implementing')!.cards;
     expect(impl.map((c) => c.id)).toEqual(['shop/a', 'shop/z']);
     expect(impl[0]).not.toHaveProperty('archived');
     expect(impl[1]).toMatchObject({ archived: true, title: 'Gone' });
     expect(impl[1]).not.toHaveProperty('suggest');
-    expect(col(model, 'done').map((c) => c.id)).toEqual(['shop/d']);
+    expect(col(model, 'complete').map((c) => c.id)).toEqual(['shop/d']);
   });
 });
 

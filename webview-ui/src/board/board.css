@@ -17,9 +17,49 @@ body {
 }
 
 .board {
+  /* Zoom factor 0.5..1, set inline from the toolbar slider. Scales sizes, not pixels (no transform),
+     so text stays crisp and drag-and-drop hit-testing matches what is drawn. */
+  --board-zoom: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+
+.board-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px 0;
+}
+
+.board-toolbar .filter-bar {
+  flex: 1;
+  padding: 0;
+}
+
+.board-zoom {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.board-zoom input[type='range'] {
+  width: 80px;
+  margin: 0;
+  accent-color: var(--vscode-button-background);
+}
+
+.board-zoom input[type='range']:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.board-zoom-value {
+  min-width: 3.2em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .board-empty {
@@ -43,14 +83,15 @@ body {
 .board-columns {
   flex: 1;
   display: flex;
-  gap: 10px;
-  padding: 12px;
+  gap: calc(10px * var(--board-zoom));
+  padding: calc(12px * var(--board-zoom));
+  font-size: calc(var(--vscode-font-size, 13px) * var(--board-zoom));
   overflow-x: auto;
   align-items: stretch;
 }
 
 .column {
-  flex: 0 0 260px;
+  flex: 0 0 calc(260px * var(--board-zoom));
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -71,7 +112,7 @@ body {
   display: flex;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 10px;
+  padding: calc(6px * var(--board-zoom)) calc(10px * var(--board-zoom));
   font-weight: 600;
   border-top: 3px solid transparent;
   border-radius: 6px 6px 0 0;
@@ -92,15 +133,78 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 0 8px 8px;
+  gap: calc(6px * var(--board-zoom));
+  padding: 0 calc(8px * var(--board-zoom)) calc(8px * var(--board-zoom));
   overflow-y: auto;
 }
 
 .card {
-  cursor: grab;
+  position: relative;
+  cursor: pointer;
   border-radius: 4px;
   touch-action: none;
+}
+
+/* "⋯" opens the card menu; shown on hover and keyboard focus. */
+button.card-more {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 4px;
+  line-height: 1.2;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  background: var(--vscode-editor-background);
+  border-radius: 3px;
+  opacity: 0;
+}
+
+.card:hover button.card-more,
+.card:focus-within button.card-more {
+  opacity: 1;
+}
+
+button.card-more:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+button.card-more:focus-visible {
+  opacity: 1;
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.card-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 160px;
+  padding: 4px 0;
+  color: var(--vscode-menu-foreground);
+  background: var(--vscode-menu-background);
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border));
+  border-radius: 4px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+button.card-menu-item {
+  display: block;
+  width: 100%;
+  padding: 3px 16px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border-radius: 0;
+}
+
+button.card-menu-item:hover,
+button.card-menu-item:focus {
+  color: var(--vscode-menu-selectionForeground);
+  background: var(--vscode-menu-selectionBackground);
+  outline: none;
+}
+
+.card-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--vscode-menu-separatorBackground, var(--vscode-widget-border));
 }
 
 .card:focus-visible {
@@ -118,7 +222,7 @@ body {
 }
 
 .card-body {
-  padding: 6px 8px;
+  padding: calc(6px * var(--board-zoom)) calc(8px * var(--board-zoom));
   background: var(--vscode-editor-background);
   border: 1px solid var(--vscode-panel-border);
   border-left: 4px solid var(--vscode-descriptionForeground);
