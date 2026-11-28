@@ -86,6 +86,19 @@
         "category": "AgentDesk"
       },
       {
+        "command": "agentdesk.filterTree",
+        "title": "Filter Tree…",
+        "category": "AgentDesk",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "agentdesk.clearTreeFilter",
+        "title": "Clear Filter",
+        "category": "AgentDesk",
+        "icon": "$(clear-all)",
+        "enablement": "agentdesk.treeFiltered"
+      },
+      {
         "command": "agentdesk.renameSession",
         "title": "Rename Session",
         "category": "AgentDesk"
@@ -257,6 +270,16 @@
           "command": "agentdesk.manageLabels",
           "when": "view == agentdesk.tree",
           "group": "2_manage@0"
+        },
+        {
+          "command": "agentdesk.filterTree",
+          "when": "view == agentdesk.tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentdesk.clearTreeFilter",
+          "when": "view == agentdesk.tree && agentdesk.treeFiltered",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [

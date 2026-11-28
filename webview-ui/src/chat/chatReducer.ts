@@ -64,6 +64,8 @@ export interface ChatMessage {
   vaultCopy?: VaultCopyView;
   /** S-25: names of the files attached to a user message (`@src/a.ts`, `#ticket.md`). */
   attachments?: string[];
+  /** S-34: transcript turn index of a saved message (scroll-to-turn). */
+  turn?: number;
 }
 
 /** The host's answer to the last mention query (S-25). */
@@ -314,6 +316,7 @@ function fromHistory(h: HistoryItem, i: number): ChatMessage {
     text: h.text,
     ...(h.level ? { level: h.level } : {}),
     ...(h.attachments?.length ? { attachments: h.attachments } : {}),
+    ...(h.turn !== undefined ? { turn: h.turn } : {}),
   };
   if (h.tool) {
     const { ok, ...t } = h.tool;

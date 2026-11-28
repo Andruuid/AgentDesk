@@ -52,6 +52,11 @@
 // additive CREATE TABLE because v2 indexed PDFs by name only and its manifest
 // says they are unchanged: only a rebuild re-reads them.
 //
+// S-34 filters (queryParser.ts) are applied in SQL (`filterClause`): a
+// session or context file takes project, key, labels and phase from its item
+// (joined by `item_id`; index `items_item_id`, created with IF NOT EXISTS on
+// every writer open, so a v3 file from S-33 gets it too and stays v3).
+//
 // Matching: every query token must match (implicit AND); the last token is a
 // prefix query (`"roundin"*` finds "rounding"), which is what typing needs
 // and what the prefix index makes cheap. Per document the best (lowest)
@@ -64,6 +69,7 @@ import { pathKey } from '../vault/sessionRepo';
 import type { DocKind, IndexDoc, RowKind } from './indexDocuments';
 import type { FileStamp, ManifestEntry } from './indexManifest';
 import type { PdfTextStatus } from './pdfText';
+import { nextDay, type SearchFilters } from './queryParser';
 
 export type { FileStamp } from './indexManifest';
 
@@ -174,6 +180,7 @@ CREATE TABLE IF NOT EXISTS pdf_text (
   pages INTEGER NOT NULL,
   text TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS items_item_id ON items (item_id);
 CREATE VIRTUAL TABLE content_fts USING fts5(
   text,
   kind UNINDEXED,
@@ -376,10 +383,11 @@ export class FtsStore {
     return r ? String(r.name) : undefined;
   }
 
-  /** Full-text matches, best first, at most `limitPerKind` documents per kind. */
-  searchFts(input: string, limitPerKind = 30): FtsHit[] {
+  /** Full-text matches, best first, at most `limitPerKind` documents per kind (S-34: matching `filters`). */
+  searchFts(input: string, limitPerKind = 30, filters: SearchFilters = {}): FtsHit[] {
     const match = ftsQuery(input);
     if (!match) return [];
+    const f = filterClause(filters);
     // MATERIALIZED: bm25() only works in the FTS query itself; a flattened
     // CTE would move it into the GROUP BY ("unable to use function bm25").
     // Bare `rid` next to MIN() takes the best row's value (SQLite rule).
@@ -393,10 +401,11 @@ export class FtsStore {
        ranked AS (
          SELECT b.doc, b.rid, b.score, m.kind,
                 ROW_NUMBER() OVER (PARTITION BY m.kind ORDER BY b.score) AS n
-         FROM best b JOIN manifest m ON m.id = b.doc
+         FROM best b JOIN manifest m ON m.id = b.doc ${FILTER_JOINS}
+         WHERE ${f.where}
        )
        SELECT doc, rid, score, kind FROM ranked WHERE n <= ? ORDER BY score`,
-    ).all(match, limitPerKind);
+    ).all(match, ...f.params, limitPerKind);
     const snippet = this.stmt(
       `SELECT kind, snippet(content_fts, 0, '', '', '…', 12) AS snip FROM content_fts WHERE content_fts MATCH ? AND rowid = ?`,
     );
@@ -414,6 +423,44 @@ export class FtsStore {
         score: Number(r.score),
       };
     });
+  }
+
+  /**
+   * Filters-only query (S-34, no text): documents matching `filters`, newest
+   * first (live before archived), at most `limitPerKind` per kind. Score -1
+   * for every hit (equal relevance; searchQuery.ts ranks by recency).
+   */
+  recentDocs(filters: SearchFilters, limitPerKind = 30): FtsHit[] {
+    const f = filterClause(filters);
+    return this.stmt(
+      `WITH ranked AS (
+         SELECT m.id AS doc, m.kind,
+                ROW_NUMBER() OVER (PARTITION BY m.kind ORDER BY m.archived, ${UPDATED} DESC) AS n
+         FROM manifest m ${FILTER_JOINS}
+         WHERE m.kind <> 'project' AND ${f.where}
+       )
+       SELECT doc, kind FROM ranked WHERE n <= ?`,
+    )
+      .all(...f.params, limitPerKind)
+      .map((r) => ({
+        doc: Number(r.doc),
+        kind: String(r.kind) as DocKind,
+        turn: -1,
+        rowKind: 'title' as const,
+        snippet: '',
+        score: -1,
+      }));
+  }
+
+  /** The documents of `docs` that match `filters` (S-34: name-index hits are filtered here). */
+  filterDocs(docs: readonly number[], filters: SearchFilters): Set<number> {
+    if (!docs.length) return new Set();
+    const f = filterClause(filters);
+    const rows = this.stmt(
+      `SELECT m.id FROM manifest m ${FILTER_JOINS}
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND ${f.where}`,
+    ).all(JSON.stringify(docs), ...f.params);
+    return new Set(rows.map((r) => Number(r.id)));
   }
 
   /** Display data of one document; undefined when gone. */
@@ -557,6 +604,66 @@ export class FtsStore {
   }
 }
 
+/**
+ * Joins for `filterClause`: `s`/`c` the session/context row of manifest `m`,
+ * `i` its own item row (items), `pi` the item a session or context file
+ * belongs to. At most one row each (`pi` by a LIMIT 1 subquery, so a
+ * transient duplicate item id never duplicates a hit).
+ */
+const FILTER_JOINS = `
+  LEFT JOIN sessions s ON s.doc = m.id
+  LEFT JOIN context_files c ON c.doc = m.id
+  LEFT JOIN items i ON i.doc = m.id
+  LEFT JOIN items pi ON pi.doc = (
+    SELECT x.doc FROM items x WHERE x.item_id = COALESCE(s.item_id, c.item_id) ORDER BY x.doc LIMIT 1
+  )`;
+const UPDATED = `COALESCE(s.updated, i.updated, c.updated, '')`;
+
+/** SQL condition (over FILTER_JOINS) for the filters; same rules as filterMatch.ts. */
+export function filterClause(f: SearchFilters): { where: string; params: (string | number)[] } {
+  const where: string[] = ['1'];
+  const params: (string | number)[] = [];
+  const list = (n: number): string => Array.from({ length: n }, () => '?').join(', ');
+  if (f.archivedOnly) where.push('m.archived = 1');
+  if (f.projects?.length) {
+    const ors = f.projects.map(() => {
+      return `(lower(COALESCE(i.project, pi.project)) LIKE ? ESCAPE '!'
+        OR lower(COALESCE(i.project, pi.project)) IN (SELECT lower(slug) FROM projects WHERE lower(name) LIKE ? ESCAPE '!'))`;
+    });
+    where.push(`(${ors.join(' OR ')})`);
+    for (const p of f.projects) params.push(likePrefix(p), likePrefix(p));
+  }
+  for (const l of f.labels ?? []) {
+    where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(i.labels, pi.labels, '[]')) WHERE lower(value) = ?)`);
+    params.push(l);
+  }
+  if (f.phases?.length) {
+    where.push(`(${f.phases.map(() => `instr(lower(COALESCE(i.phase, pi.phase, '')), ?) > 0`).join(' OR ')})`);
+    params.push(...f.phases);
+  }
+  if (f.keys?.length) {
+    where.push(`upper(COALESCE(i.key, pi.key, '')) IN (${list(f.keys.length)})`);
+    params.push(...f.keys);
+  }
+  if (f.providers?.length) {
+    where.push(`m.kind = 'session' AND lower(COALESCE(s.provider, '')) IN (${list(f.providers.length)})`);
+    params.push(...f.providers);
+  }
+  if (f.before) {
+    where.push(`${UPDATED} <> '' AND ${UPDATED} < ?`);
+    params.push(f.before);
+  }
+  if (f.after) {
+    where.push(`${UPDATED} >= ?`);
+    params.push(nextDay(f.after));
+  }
+  return { where: where.join(' AND '), params };
+}
+
+function likePrefix(v: string): string {
+  return `${v.replace(/[!%_]/g, (c) => `!${c}`)}%`;
+}
+
 function str(v: unknown): string | undefined {
   return v === null || v === undefined ? undefined : String(v);
 }
@@ -591,6 +698,7 @@ function initWriter(file: string): FtsStore {
     if (version === SCHEMA_VERSION) {
       // A quick structural check, so a damaged file is rebuilt now rather than failing later.
       db.prepare('SELECT count(*) FROM manifest').get();
+      db.exec('CREATE INDEX IF NOT EXISTS items_item_id ON items (item_id)');
       return new FtsStore(db, false);
     }
     // Empty file, v1 (S-31), v2 (S-32) or a newer schema: (re)create the schema in place.

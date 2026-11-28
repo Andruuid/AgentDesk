@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LockTimeoutError, SharedLock, parseLockInfo, type TimerApi } from './sharedLock';
 
 let dir: string;
@@ -13,6 +13,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -38,6 +39,35 @@ function manualTimer(): TimerApi & { tick(): Promise<void> } {
 }
 
 describe('SharedLock', () => {
+  it('treats EPERM while the holder deletes the file (Windows "delete pending") as busy, not as an error', async () => {
+    const eperm = (): never => {
+      throw Object.assign(new Error('EPERM: operation not permitted, open'), { code: 'EPERM' });
+    };
+    const realWrite = fs.writeFile.bind(fs);
+    const realRead = fs.readFile.bind(fs);
+    let writes = 0;
+    let reads = 0;
+    vi.spyOn(fs, 'writeFile').mockImplementation(((...args: Parameters<typeof fs.writeFile>) =>
+      ++writes === 1
+        ? Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+        : realWrite(...args)) as typeof fs.writeFile);
+    const lock = new SharedLock(file, { pollMs: 1 });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await realWrite(file, JSON.stringify({ pid: 1, token: 'other', heartbeat: Date.now() }));
+    vi.spyOn(fs, 'readFile').mockImplementation(((...args: Parameters<typeof fs.readFile>) =>
+      ++reads === 1 ? Promise.resolve().then(eperm) : realRead(...args)) as typeof fs.readFile);
+    setTimeout(() => void fs.rm(file, { force: true }), 20);
+    await expect(lock.withLock(() => 'done')).resolves.toBe('done');
+    expect(writes).toBeGreaterThan(1);
+  });
+
+  it('gives up on a lasting EPERM at its deadline', async () => {
+    vi.spyOn(fs, 'writeFile').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    let t = 0;
+    const lock = new SharedLock(file, { timeoutMs: 50, now: () => t, sleep: async () => void (t += 20) });
+    await expect(lock.acquire()).rejects.toThrow(/EPERM/);
+  });
+
   it('creates the lock file with pid and heartbeat and removes it on release', async () => {
     const lock = new SharedLock(file, { pid: 4242, now: () => 1000 });
     const seen = await lock.withLock(holder);

@@ -9,10 +9,15 @@
 // S-32: results are grouped by type (Work Items, Sessions, Context Files)
 // with separators; full-text and fuzzy name hits arrive merged from the
 // worker. An item opens its item panel (`agentdesk.openItem`), a context
-// file opens in an editor. S-34 adds filter syntax.
+// file opens in an editor.
+// S-34: filter syntax (core/index/queryParser.ts; parsed again in the
+// worker, so the main thread only shows it): the active filters are shown
+// in the title. A session hit opens scrolled to its best-matching turn
+// (`agentdesk.openSession(file, { turn })`).
 
 import * as vscode from 'vscode';
 import type { HitType, SearchHit } from '../../core/index/searchQuery';
+import { describeFilters, hasFilters, parseQuery } from '../../core/index/queryParser';
 import type { IndexProgress, SearchIndex } from '../../core/index/searchIndex';
 import type { FeatureContext } from '../features/index';
 import { OPEN_SESSION_COMMAND } from '../tree/nodes/sessionNode';
@@ -49,7 +54,8 @@ const GROUPS: readonly { type: HitType; label: string }[] = [
 export function showSearch(ctx: FeatureContext, index: SearchIndex): void {
   const qp = vscode.window.createQuickPick<Pick>();
   qp.title = TITLE;
-  qp.placeholder = 'Search work items, sessions (tool output included) and context files';
+  qp.placeholder =
+    'Search work items, sessions and context files — filters: project: label: phase: provider: in:archive before: after: KEY-123';
   qp.matchOnDescription = false;
   qp.matchOnDetail = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,15 +64,23 @@ export function showSearch(ctx: FeatureContext, index: SearchIndex): void {
   let disposed = false;
 
   let partial = false;
+  let filters = '';
   const showProgress = (p: IndexProgress | undefined): void => {
-    qp.title = p ? `${TITLE} — Indexing… ${p.done} of ${p.total}` : partial ? `${TITLE} — index still building` : TITLE;
+    const base = filters ? `${TITLE} — ${filters}` : TITLE;
+    qp.title = p ? `${base} — Indexing… ${p.done} of ${p.total}` : partial ? `${base} — index still building` : base;
     qp.busy = p !== undefined;
   };
 
   const run = async (): Promise<void> => {
     const query = qp.value.trim();
     const mine = ++seq;
-    if (!query) {
+    const parsed = parseQuery(query);
+    const shown = hasFilters(parsed.filters) ? describeFilters(parsed.filters) : '';
+    if (shown !== filters) {
+      filters = shown;
+      showProgress(index.progress);
+    }
+    if (!parsed.text && !shown) {
       qp.items = [];
       return;
     }
@@ -79,9 +93,7 @@ export function showSearch(ctx: FeatureContext, index: SearchIndex): void {
     if (result.hits.length) {
       qp.items = grouped(ctx, result.hits);
     } else {
-      const message = result.notReady
-        ? 'The search index is not built yet. Try again in a moment.'
-        : 'Nothing found.';
+      const message = result.notReady ? 'The search index is not built yet. Try again in a moment.' : 'Nothing found.';
       qp.items = [{ label: message, alwaysShow: true }];
     }
   };
@@ -111,7 +123,12 @@ export function showSearch(ctx: FeatureContext, index: SearchIndex): void {
     qp.hide();
     if (hit.type === 'item') void vscode.commands.executeCommand(OPEN_ITEM_COMMAND, hit.itemId);
     else if (hit.type === 'context') void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(hit.file));
-    else void vscode.commands.executeCommand(OPEN_SESSION_COMMAND, hit.file);
+    else
+      void vscode.commands.executeCommand(
+        OPEN_SESSION_COMMAND,
+        hit.file,
+        hit.turn >= 0 ? { turn: hit.turn } : undefined,
+      );
   });
   qp.onDidHide(() => {
     disposed = true;
@@ -147,7 +164,9 @@ function detailOf(hit: SearchHit): string | undefined {
 function itemPick(ctx: FeatureContext, hit: SearchHit): Pick {
   const entry = hit.itemId ? ctx.catalog.item(hit.itemId) : undefined;
   const slug = entry?.projectSlug ?? hit.projectSlug;
-  const project = slug ? (ctx.catalog.project(slug)?.name ?? ctx.catalog.archivedProject(slug)?.name ?? slug) : undefined;
+  const project = slug
+    ? (ctx.catalog.project(slug)?.name ?? ctx.catalog.archivedProject(slug)?.name ?? slug)
+    : undefined;
   const key = entry?.key ?? hit.key;
   const title = entry?.title ?? hit.title;
   const labels = hit.labels?.length ? hit.labels.join(', ') : undefined;

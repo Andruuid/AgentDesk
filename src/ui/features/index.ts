@@ -8,6 +8,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { LiveStatusRelay } from '../../core/session/liveStatus';
+import { SearchService } from '../../core/index/searchService';
 import { Catalog } from '../../core/vault/catalog';
 import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
@@ -36,6 +37,7 @@ import { statusBarFeature } from './statusBar';
 import { switcherFeature } from './switcher';
 import { ticketItemsFeature } from './ticketItems';
 import { todayFeature } from './today';
+import { treeFilterFeature } from './treeFilter';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
 import { vaultWatcherFeature } from './vaultWatcher';
@@ -95,6 +97,12 @@ export interface FeatureContext {
   readonly statusBus: StatusBus;
   /** The AgentDesk tree view (S-21 sets its badge). */
   readonly treeView: vscode.TreeView<AgentDeskNode>;
+  /**
+   * Full-text search with filter syntax (S-34, core/index/queryParser.ts),
+   * provided by the search feature: `search.search('label:backend rounding')`.
+   * For the board search (S-16) and the tree filter.
+   */
+  readonly search: SearchService;
 }
 
 export interface Feature {
@@ -127,6 +135,7 @@ const FEATURES: readonly Feature[] = [
   switcherFeature,
   handoffFeature,
   searchFeature,
+  treeFilterFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
@@ -186,6 +195,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     liveStatus,
     statusBus,
     treeView,
+    search: new SearchService(),
   };
 
   for (const feature of FEATURES) {

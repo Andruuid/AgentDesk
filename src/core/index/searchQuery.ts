@@ -8,10 +8,18 @@
 // a document's relevance is the better of the two, plus a small bonus when
 // both found it. `score = 0.85 * relevance + 0.15 * recency`, recency =
 // 1 / (1 + age in days / 30). Equal matches therefore come newest first.
+//
+// S-34: the query may carry filters (queryParser.ts). FTS hits are filtered
+// in SQL, fuzzy name hits afterwards (`filterDocs`). A filters-only query
+// (no text) lists the matching documents by recency. Without `in:archive`,
+// archived content keeps its place in the results but its score is
+// multiplied by ARCHIVED_FACTOR, so it ranks below comparable live content;
+// with it, only archived content is returned.
 
 import type { DocKind, RowKind } from './indexDocuments';
 import type { FtsStore } from './ftsStore';
 import type { NameIndex } from './nameIndex';
+import { hasFilters, parseQuery, type ParsedQuery } from './queryParser';
 
 export type HitType = Exclude<DocKind, 'project'>;
 
@@ -43,6 +51,8 @@ export interface SearchHit {
 const RECENCY_WEIGHT = 0.15;
 const BOTH_BONUS = 0.1;
 const DAY_MS = 86_400_000;
+/** Archived content (outside `in:archive`) ranks lower. */
+export const ARCHIVED_FACTOR = 0.6;
 
 export function recency(updated: string, now: number): number {
   const t = Date.parse(updated);
@@ -52,15 +62,25 @@ export function recency(updated: string, now: number): number {
 
 /** Searches FTS and names; at most `limitPerType` hits per type, each type best first. */
 export function searchAll(
-  store: Pick<FtsStore, 'searchFts' | 'docInfo'>,
+  store: Pick<FtsStore, 'searchFts' | 'docInfo' | 'recentDocs' | 'filterDocs'>,
   names: Pick<NameIndex, 'search'> | undefined,
-  query: string,
+  query: string | ParsedQuery,
   options: { readonly limitPerType?: number; readonly now?: number } = {},
 ): SearchHit[] {
   const limit = options.limitPerType ?? 20;
   const now = options.now ?? Date.now();
-  const fts = store.searchFts(query, limit * 2);
-  const named = names?.search(query, limit * 4) ?? [];
+  const { text, filters } = typeof query === 'string' ? parseQuery(query) : query;
+  const filtered = hasFilters(filters);
+  if (!text.trim() && !filtered) return [];
+  const fts = text.trim() ? store.searchFts(text, limit * 2, filters) : store.recentDocs(filters, limit * 2);
+  let named = text.trim() ? (names?.search(text, limit * 4) ?? []) : [];
+  if (filtered && named.length) {
+    const keep = store.filterDocs(
+      named.map((h) => h.doc),
+      filters,
+    );
+    named = named.filter((h) => keep.has(h.doc));
+  }
 
   const bestFts = Math.max(1e-9, ...fts.map((h) => -h.score));
   const bestName = Math.max(1e-9, ...named.map((h) => h.score));
@@ -82,7 +102,8 @@ export function searchAll(
   for (const [doc, m] of byDoc) {
     const info = store.docInfo(doc);
     if (!info || info.kind === 'project') continue;
-    const score = (1 - RECENCY_WEIGHT) * m.rel + RECENCY_WEIGHT * recency(info.updated, now);
+    const base = (1 - RECENCY_WEIGHT) * m.rel + RECENCY_WEIGHT * recency(info.updated, now);
+    const score = info.archived && !filters.archivedOnly ? base * ARCHIVED_FACTOR : base;
     out.push({
       type: info.kind,
       file: info.file,

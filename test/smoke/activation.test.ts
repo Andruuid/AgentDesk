@@ -50,6 +50,8 @@ describe('AgentDesk activation', () => {
       'agentdesk.wrapUp',
       'agentdesk.continueItem',
       'agentdesk.search',
+      'agentdesk.filterTree',
+      'agentdesk.clearTreeFilter',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

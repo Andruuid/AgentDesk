@@ -9,6 +9,9 @@
 // Performance rule 2: getChildren(node) only calls the providers
 // registered for that node's kind, so expanding a node reads only its
 // own children.
+//
+// S-34: an optional node filter (`setFilter`, see treeFilter.ts) hides the
+// children it rejects, at every level.
 
 import * as vscode from 'vscode';
 
@@ -46,6 +49,7 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
   private readonly providers = new Map<string, Registration[]>();
   private readonly decorators = new Map<string, NodeDecorator[]>();
   private readonly changed = new vscode.EventEmitter<AgentDeskNode | undefined>();
+  private filter: ((node: AgentDeskNode) => boolean) | undefined;
   readonly onDidChangeTreeData = this.changed.event;
 
   constructor(private readonly log: vscode.LogOutputChannel) {}
@@ -83,6 +87,16 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
     });
   }
 
+  /** S-34: shows only the nodes `filter` accepts (undefined: all); refreshes the tree. */
+  setFilter(filter: ((node: AgentDeskNode) => boolean) | undefined): void {
+    this.filter = filter;
+    this.changed.fire(undefined);
+  }
+
+  get filtered(): boolean {
+    return this.filter !== undefined;
+  }
+
   /** Re-reads `node`'s children, or the whole tree when omitted. */
   refresh(node?: AgentDeskNode): void {
     this.changed.fire(node);
@@ -117,7 +131,17 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
         }
       }),
     );
-    return results.flat();
+    const children = results.flat();
+    const filter = this.filter;
+    if (!filter) return children;
+    return children.filter((child) => {
+      try {
+        return filter(child);
+      } catch (err) {
+        this.log.error(`Tree: filtering a ${child.kind} node failed`, err);
+        return true;
+      }
+    });
   }
 
   dispose(): void {

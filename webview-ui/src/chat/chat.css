@@ -526,3 +526,15 @@ button.secondary:hover {
   color: inherit;
   background: transparent;
 }
+
+/* S-34: one wrapper per message, invisible to the layout; carries data-turn for scroll-to-turn. */
+.msg-slot {
+  display: contents;
+}
+
+/* S-34: the turn a search hit opened, highlighted briefly. */
+.turn-highlight {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+  transition: outline-color 0.3s;
+}

@@ -40,6 +40,7 @@ export const searchFeature: Feature = {
 
     ctx.extension.subscriptions.push(
       { dispose: () => (fileListener.dispose(), catalogListener.dispose(), index.dispose()) },
+      ctx.search.provide(index),
       vscode.commands.registerCommand(SEARCH_COMMAND, () => showSearch(ctx, index)),
       vscode.commands.registerCommand(REBUILD_SEARCH_INDEX_COMMAND, () => {
         if (index.rebuild()) {

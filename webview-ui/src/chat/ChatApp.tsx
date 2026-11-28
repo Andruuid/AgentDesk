@@ -20,6 +20,9 @@ export function ChatApp({ post }: ChatAppProps) {
   /** S-25: files chosen with `@` / `#` for the next message. */
   const [mentions, setMentions] = useState<Mention[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  /** S-34: a saved turn to scroll to (a search hit); `seq` makes a repeat request re-run. */
+  const [reveal, setReveal] = useState<{ turn: number; seq: number }>();
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>): void => {
@@ -31,6 +34,7 @@ export function ChatApp({ post }: ChatAppProps) {
       const msg = parsed.message;
       // S-26 Continue: pre-fill an empty message box; never overwrite what the user typed.
       if (msg.type === 'draft') return setDraft((d) => (d.trim() ? d : msg.text));
+      if (msg.type === 'revealTurn') return setReveal((r) => ({ turn: msg.turn, seq: (r?.seq ?? 0) + 1 }));
       dispatch(msg);
     };
     window.addEventListener('message', onMessage);
@@ -41,6 +45,17 @@ export function ChatApp({ post }: ChatAppProps) {
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end' });
   }, [state.messages]);
+
+  // Runs after the scroll-to-end above, so a reveal that arrives with the history wins.
+  useEffect(() => {
+    if (!reveal) return;
+    const el = revealTarget(listRef.current, state.messages, reveal.turn);
+    if (!el) return; // history not shown yet: retried when messages arrive
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('turn-highlight');
+    setTimeout(() => el.classList.remove('turn-highlight'), HIGHLIGHT_MS);
+    setReveal(undefined);
+  }, [reveal, state.messages]);
 
   const send = (e?: FormEvent): void => {
     e?.preventDefault();
@@ -71,10 +86,12 @@ export function ChatApp({ post }: ChatAppProps) {
           wrapUp={state.wrapUp}
           onWrapUp={() => post({ type: 'wrapUp' })}
         />
-        <main className="chat-messages" aria-live="polite">
+        <main className="chat-messages" aria-live="polite" ref={listRef}>
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (
-            <Message key={m.id} message={m} readOnly={state.readOnly} />
+            <div key={m.id} className="msg-slot" data-turn={m.turn}>
+              <Message message={m} readOnly={state.readOnly} />
+            </div>
           ))}
           <div ref={endRef} />
         </main>
@@ -108,6 +125,20 @@ export function ChatApp({ post }: ChatAppProps) {
       </div>
     </PostContext.Provider>
   );
+}
+
+const HIGHLIGHT_MS = 2_000;
+
+/**
+ * The rendered element of saved turn `turn`, or of the first shown turn after
+ * it (a file-edit turn has no line of its own). `.msg-slot` is
+ * `display: contents`, so its first child is the box to scroll to.
+ */
+export function revealTarget(list: HTMLElement | null, messages: readonly ChatMessage[], turn: number): Element | null {
+  if (!list) return null;
+  const target = messages.find((m) => m.turn !== undefined && m.turn >= turn);
+  if (!target) return null;
+  return list.querySelector(`.msg-slot[data-turn="${target.turn}"]`)?.firstElementChild ?? null;
 }
 
 /** Memoized: while streaming, only the message whose text changed re-renders (and in it, only the last block). */
