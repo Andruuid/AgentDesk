@@ -1,0 +1,148 @@
+import {
+  type Announcements,
+  type DragEndEvent,
+  type DragStartEvent,
+  DndContext,
+  DragOverlay,
+  KeyboardCode,
+  type KeyboardCoordinateGetter,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  type BoardCard,
+  type BoardColumn,
+  type BoardWebviewToHost,
+  parseBoardHostMessage,
+} from '../../../src/shared/protocol/board';
+import { boardReducer, initialBoardState, visibleColumns } from './boardReducer';
+import { CardView } from './Card';
+import { Column } from './Column';
+
+export interface BoardAppProps {
+  post(message: BoardWebviewToHost): void;
+}
+
+const INSTRUCTIONS =
+  'To move a work item, press Space to pick it up, use the left and right arrow keys to choose a phase, ' +
+  'then press Space to drop it, or Escape to cancel.';
+
+export function BoardApp({ post }: BoardAppProps) {
+  const [state, dispatch] = useReducer(boardReducer, initialBoardState);
+  const [active, setActive] = useState<BoardCard | undefined>();
+  const nextRequest = useRef(1);
+  const columns = useMemo(() => visibleColumns(state), [state]);
+  const columnsRef = useRef<readonly BoardColumn[]>(columns);
+  columnsRef.current = columns;
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<unknown>): void => {
+      const parsed = parseBoardHostMessage(event.data);
+      if (!parsed.ok) {
+        console.warn('AgentDesk board: ignored a malformed message', parsed.error);
+        return;
+      }
+      dispatch(parsed.message);
+    };
+    window.addEventListener('message', onMessage);
+    post({ type: 'ready' });
+    return () => window.removeEventListener('message', onMessage);
+  }, [post]);
+
+  // Left/right jump to the previous/next droppable phase column.
+  const coordinateGetter = useCallback<KeyboardCoordinateGetter>((event, { active: id, context }) => {
+    const step = event.code === KeyboardCode.Right ? 1 : event.code === KeyboardCode.Left ? -1 : 0;
+    if (!step) return undefined;
+    event.preventDefault();
+    const targets = columnsRef.current.filter((c) => !c.unknown);
+    const current = context.over?.id ?? columnOf(columnsRef.current, String(id))?.id;
+    let index = targets.findIndex((c) => c.id === current);
+    if (index < 0) index = step > 0 ? -1 : targets.length; // from an unknown column
+    const next = targets[index + step];
+    const rect = next && context.droppableRects.get(next.id);
+    return rect ? { x: rect.left + 8, y: rect.top + 40 } : undefined;
+  }, []);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter }),
+  );
+
+  const onDragStart = (e: DragStartEvent): void => setActive(cardOf(columnsRef.current, String(e.active.id)));
+  const onDragEnd = ({ active: a, over }: DragEndEvent): void => {
+    setActive(undefined);
+    if (!over) return;
+    const itemId = String(a.id);
+    const target = columnsRef.current.find((c) => c.id === over.id);
+    if (!target || target.unknown || columnOf(columnsRef.current, itemId)?.id === target.id) return;
+    const requestId = nextRequest.current++;
+    dispatch({ type: 'moveStarted', move: { requestId, itemId, columnId: target.id } });
+    post({ type: 'move', requestId, itemId, columnId: target.id });
+  };
+
+  const onOpen = useCallback((itemId: string) => post({ type: 'open', itemId }), [post]);
+  const announcements = useMemo(() => makeAnnouncements(columnsRef), []);
+
+  if (!state.model) return <p className="board-empty">Loading the board…</p>;
+  return (
+    <div className="board">
+      {state.error && (
+        <div className="board-error" role="alert">
+          <span>{state.error}</span>
+          <button type="button" className="secondary" onClick={() => dispatch({ type: 'dismissError' })}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDragCancel={() => setActive(undefined)}
+        accessibility={{ announcements, screenReaderInstructions: { draggable: INSTRUCTIONS } }}
+      >
+        <div className="board-columns">
+          {columns.map((column, index) => (
+            <Column key={column.id} column={column} index={index} onOpen={onOpen} />
+          ))}
+        </div>
+        <DragOverlay dropAnimation={null}>
+          {active ? (
+            <div className="card card-overlay">
+              <CardView card={active} />
+            </div>
+          ) : null}
+        </DragOverlay>
+      </DndContext>
+    </div>
+  );
+}
+
+function columnOf(columns: readonly BoardColumn[], itemId: string): BoardColumn | undefined {
+  return columns.find((c) => c.cards.some((card) => card.id === itemId));
+}
+
+function cardOf(columns: readonly BoardColumn[], itemId: string): BoardCard | undefined {
+  return columnOf(columns, itemId)?.cards.find((c) => c.id === itemId);
+}
+
+function makeAnnouncements(columns: { readonly current: readonly BoardColumn[] }): Announcements {
+  const card = (id: string | number): string => {
+    const c = cardOf(columns.current, String(id));
+    return c ? (c.key ? `${c.key} ${c.title}` : c.title) : 'Card';
+  };
+  const column = (id: string | number | undefined): string =>
+    columns.current.find((c) => c.id === id)?.name ?? 'no column';
+  return {
+    onDragStart: ({ active }) => `Picked up ${card(active.id)}.`,
+    onDragOver: ({ active, over }) => `${card(active.id)} is over ${column(over?.id)}.`,
+    onDragEnd: ({ active, over }) =>
+      over ? `${card(active.id)} dropped on ${column(over.id)}.` : `${card(active.id)} dropped.`,
+    onDragCancel: ({ active }) => `Moving ${card(active.id)} was cancelled.`,
+  };
+}

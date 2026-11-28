@@ -1,0 +1,181 @@
+// Kanban board webview panel (S-10). One instance per window; the feature
+// module (features/board.ts) reveals it if open. Every inbound message goes
+// through the zod guard. The model is built from the catalog only (no file
+// reads) and pushed whole on every change; `move` writes the phase via
+// setItemPhase (writeLock-guarded) and answers with `moveResult`, so the
+// webview keeps or snaps back its optimistic move.
+
+import * as vscode from 'vscode';
+import { buildBoardModel, phaseForColumn } from '../../core/board/boardModel';
+import type { Phase } from '../../core/model/phases';
+import type { ColorTheme } from '../../core/model/projectColors';
+import { setItemPhase } from '../../core/vault/itemRepo';
+import type { CatalogReader } from '../../core/vault/catalog';
+import type { SharedLock } from '../../core/vault/sharedLock';
+import { VaultLockedError, type WriteLock } from '../../core/vault/writeLock';
+import {
+  type BoardHostToWebview,
+  type BoardWebviewToHost,
+  parseBoardWebviewMessage,
+} from '../../shared/protocol/board';
+import { buildWebviewHtml } from './webviewHtml';
+
+export const BOARD_VIEW_TYPE = 'agentdesk.board';
+const WEBVIEW_DIR = ['dist', 'webview'];
+
+export interface BoardPanelOptions {
+  extension: vscode.ExtensionContext;
+  log: vscode.LogOutputChannel;
+  catalog: CatalogReader;
+  writeLock: WriteLock;
+  vaultLock: SharedLock;
+  /** Configured phases, read on each use. */
+  phases(): readonly Phase[];
+  /** Applies this window's own write to the catalog right away (the watcher would catch it too). */
+  itemChanged(file: string): Promise<void>;
+  /** Card click; S-12 opens the detail panel. */
+  openItem?(itemId: string): void;
+}
+
+export class BoardPanel implements vscode.Disposable {
+  private readonly disposables: vscode.Disposable[] = [];
+  private readonly warned = new Set<string>();
+  private ready = false;
+  private disposed = false;
+
+  static create(o: BoardPanelOptions): BoardPanel {
+    const root = vscode.Uri.joinPath(o.extension.extensionUri, ...WEBVIEW_DIR);
+    const panel = vscode.window.createWebviewPanel(BOARD_VIEW_TYPE, 'AgentDesk Board', vscode.ViewColumn.Active, {
+      enableScripts: true,
+      localResourceRoots: [root],
+    });
+    const webview = panel.webview;
+    webview.html = buildWebviewHtml({
+      cspSource: webview.cspSource,
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(root, 'board.js')).toString(),
+      styleUri: webview.asWebviewUri(vscode.Uri.joinPath(root, 'board.css')).toString(),
+      title: 'AgentDesk Board',
+    });
+    return new BoardPanel(panel, o);
+  }
+
+  private constructor(
+    private readonly panel: vscode.WebviewPanel,
+    private readonly o: BoardPanelOptions,
+  ) {
+    this.disposables.push(
+      panel.webview.onDidReceiveMessage((raw: unknown) => this.receive(raw)),
+      panel.onDidDispose(() => this.dispose()),
+      // Rule 3: catalog events only, no file reads.
+      o.catalog.onDidChange((c) => {
+        if (c.items || c.projects || c.labels || c.reset) this.refresh();
+      }),
+      vscode.window.onDidChangeActiveColorTheme(() => this.refresh()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('agentdesk.phases')) this.refresh();
+      }),
+    );
+  }
+
+  get onDidDispose(): vscode.Event<void> {
+    return this.panel.onDidDispose;
+  }
+
+  reveal(): void {
+    this.panel.reveal();
+  }
+
+  /** Pushes a fresh model once the webview is ready. */
+  refresh(): void {
+    if (!this.ready || this.disposed) return;
+    const { catalog } = this.o;
+    const { model, warnings } = buildBoardModel({
+      phases: this.o.phases(),
+      items: catalog.allItems(),
+      project: (slug) => catalog.project(slug),
+      labels: catalog.labels(),
+      theme: themeKind(vscode.window.activeColorTheme.kind),
+    });
+    for (const w of warnings) {
+      if (this.warned.has(w)) continue;
+      this.warned.add(w);
+      this.o.log.warn(`Board: ${w}`);
+    }
+    this.post({ type: 'model', model });
+  }
+
+  private receive(raw: unknown): void {
+    const parsed = parseBoardWebviewMessage(raw);
+    if (!parsed.ok) {
+      this.o.log.warn(`Board webview sent a malformed message, ignored: ${parsed.error}`);
+      return;
+    }
+    this.handle(parsed.message);
+  }
+
+  private handle(msg: BoardWebviewToHost): void {
+    switch (msg.type) {
+      case 'ready':
+        this.ready = true;
+        void this.o.catalog.ready().then(() => this.refresh());
+        return;
+      case 'move':
+        void this.move(msg.requestId, msg.itemId, msg.columnId);
+        return;
+      case 'open':
+        if (this.o.openItem) this.o.openItem(msg.itemId);
+        else this.o.log.info(`Board: card ${msg.itemId} clicked (detail panel comes with S-12)`);
+        return;
+    }
+  }
+
+  private async move(requestId: number, itemId: string, columnId: string): Promise<void> {
+    const fail = (error: string): void => {
+      this.post({ type: 'moveResult', requestId, ok: false, error });
+      this.refresh();
+    };
+    const item = this.o.catalog.item(itemId);
+    const phase = phaseForColumn(this.o.phases(), columnId);
+    if (!item || item.archived) return fail('This work item is no longer on the board.');
+    if (!phase) return fail('Cards cannot be dropped on this column.');
+    try {
+      if (item.phase?.trim().toLowerCase() !== phase.name.toLowerCase()) {
+        await setItemPhase(item.file, phase.name, { writeLock: this.o.writeLock, vaultLock: this.o.vaultLock });
+        this.o.log.info(`Board: ${itemId} moved to ${phase.name}`);
+        await this.o.itemChanged(item.file);
+      }
+      this.post({ type: 'moveResult', requestId, ok: true });
+    } catch (err) {
+      const message =
+        err instanceof VaultLockedError
+          ? `The vault is write-locked, nothing was written. ${err.state.reason}`
+          : `Moving the card failed: ${err instanceof Error ? err.message : String(err)}`;
+      this.o.log.error(`Board: move of ${itemId} to ${phase.name} failed: ${message}`, err);
+      fail(message);
+    }
+  }
+
+  private post(msg: BoardHostToWebview): void {
+    if (!this.disposed) void this.panel.webview.postMessage(msg);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const d of this.disposables.splice(0)) d.dispose();
+    this.panel.dispose();
+  }
+}
+
+function themeKind(kind: vscode.ColorThemeKind): ColorTheme {
+  switch (kind) {
+    case vscode.ColorThemeKind.Light:
+      return 'light';
+    case vscode.ColorThemeKind.HighContrast:
+      return 'highContrast';
+    case vscode.ColorThemeKind.HighContrastLight:
+      return 'highContrastLight';
+    default:
+      return 'dark';
+  }
+}

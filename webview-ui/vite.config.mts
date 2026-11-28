@@ -1,34 +1,53 @@
 // Builds the webviews (S-05) into dist/webview/ with stable file names
-// (chat.js, chat.css) so the panels can reference them via asWebviewUri.
-// Output: ES module scripts only; no eval, no inline code, no WebAssembly.
-// Later webviews (board S-10, item S-12) add an entry to `input`.
+// (chat.js/.css, board.js/.css from S-10) so the panels can reference them
+// via asWebviewUri. Output: ES module scripts only; no eval, no inline code,
+// no WebAssembly.
+//
+// One build environment per webview, built one after the other, so every
+// bundle is self-contained: a shared chunk would be one more module import
+// to get past the CSP. Later webviews (item S-12) add an entry to WEBVIEWS.
 
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type EnvironmentOptions } from 'vite';
 
 const here = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
-export default defineConfig(({ mode }) => ({
-  root: here('.'),
-  plugins: [react()],
-  publicDir: false,
-  build: {
-    outDir: here('../dist/webview'),
-    emptyOutDir: true,
-    target: 'es2022',
-    sourcemap: mode !== 'production',
-    minify: mode === 'production',
-    modulePreload: false,
-    cssCodeSplit: true,
-    rolldownOptions: {
-      input: { chat: here('src/chat/main.tsx') },
-      output: {
-        format: 'es',
-        entryFileNames: '[name].js',
-        chunkFileNames: '[name].js',
-        assetFileNames: '[name][extname]',
+const WEBVIEWS = { chat: 'src/chat/main.tsx', board: 'src/board/main.tsx' } as const;
+
+export default defineConfig(({ mode }) => {
+  const environment = (name: string, entry: string, first: boolean): EnvironmentOptions => ({
+    consumer: 'client',
+    build: {
+      outDir: here('../dist/webview'),
+      emptyOutDir: first,
+      target: 'es2022',
+      sourcemap: mode !== 'production',
+      minify: mode === 'production',
+      modulePreload: false,
+      cssCodeSplit: true,
+      rolldownOptions: {
+        input: { [name]: here(entry) },
+        output: {
+          format: 'es',
+          codeSplitting: false,
+          entryFileNames: '[name].js',
+          chunkFileNames: '[name].js',
+          assetFileNames: '[name][extname]',
+        },
       },
     },
-  },
-}));
+  });
+  const names = Object.keys(WEBVIEWS) as (keyof typeof WEBVIEWS)[];
+  return {
+    root: here('.'),
+    plugins: [react()],
+    publicDir: false,
+    environments: Object.fromEntries(names.map((n, i) => [n, environment(n, WEBVIEWS[n], i === 0)])),
+    builder: {
+      async buildApp(builder) {
+        for (const n of names) await builder.build(builder.environments[n]!);
+      },
+    },
+  };
+});

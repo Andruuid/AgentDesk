@@ -128,6 +128,12 @@
         "command": "agentdesk.pickActiveItem",
         "title": "Pick Active Work Item",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.openBoard",
+        "title": "Open Board",
+        "category": "AgentDesk",
+        "icon": "$(project)"
       }
     ],
     "menus": {
@@ -391,6 +397,7 @@
     "zod": "^4.1.1"
   },
   "devDependencies": {
+    "@dnd-kit/core": "^6.3.1",
     "@eslint/js": "^10.0.1",
     "@types/markdown-it": "^14.2.0",
     "@types/mocha": "^10.0.10",

@@ -14,6 +14,7 @@ import { WriteLock } from '../../core/vault/writeLock';
 import { ActiveItem, type ActiveItemService } from '../activeItem';
 import { OpenSessions } from '../chat/openSessions';
 import { AgentDeskTree } from '../tree/agentDeskTree';
+import { boardFeature } from './board';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { itemsFeature } from './items';
@@ -83,6 +84,7 @@ const FEATURES: readonly Feature[] = [
   sessionsFeature,
   labelsFeature,
   statusBarFeature,
+  boardFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
