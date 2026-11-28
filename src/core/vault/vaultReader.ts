@@ -101,9 +101,17 @@ export async function listProjects(root: string): Promise<ProjectEntry[]> {
   const entries = await Promise.all(
     dirents.filter((d) => d.isDirectory()).map((d) => readProject(projectsDir, d.name)),
   );
-  return entries
-    .filter((e): e is ProjectEntry => e !== undefined)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  return entries.filter((e): e is ProjectEntry => e !== undefined).sort(compareProjects);
+}
+
+/** Reads `projects/<slug>/project.md` only; undefined when the folder or file is gone (catalog, S-04). */
+export function readProjectEntry(root: string, slug: string): Promise<ProjectEntry | undefined> {
+  return readProject(path.join(root, 'projects'), slug);
+}
+
+/** Sort order of the project list: by name, case-insensitive. */
+export function compareProjects(a: ProjectEntry, b: ProjectEntry): number {
+  return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 }
 
 async function readProject(projectsDir: string, slug: string): Promise<ProjectEntry | undefined> {

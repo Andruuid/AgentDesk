@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { LockTimeoutError } from '../../core/vault/sharedLock';
 import { slugify } from '../../core/vault/slug';
 import { PALETTE } from '../../core/vault/vaultConfig';
-import { PROVIDER_IDS, listProjects, vaultExists } from '../../core/vault/vaultReader';
+import { PROVIDER_IDS } from '../../core/vault/vaultReader';
 import { ProjectExistsError, VaultWriteError, createProject, projectExists } from '../../core/vault/vaultWriter';
 import { VaultLockedError } from '../../core/vault/writeLock';
 import { ROOT_KIND } from '../tree/agentDeskTree';
@@ -23,11 +23,13 @@ export const projectsFeature: Feature = {
       ctx.tree.registerChildren(
         ROOT_KIND,
         async () => {
-          const root = ctx.vaultRoot();
-          if (!(await vaultExists(root))) {
+          // Performance rule 3: projects come from the catalog (S-04), not from disk.
+          await ctx.catalog.ready();
+          const root = ctx.catalog.root ?? ctx.vaultRoot();
+          if (!ctx.catalog.vaultExists) {
             return [new MessageNode(`No vault at ${root}`, 'warning', 'Set agentdesk.vaultPath or create the folder.')];
           }
-          const projects = await listProjects(root);
+          const projects = ctx.catalog.projects();
           for (const p of projects) {
             const key = `${p.file}\u0000${p.warning ?? ''}`;
             if (p.warning && !warned.has(key)) {

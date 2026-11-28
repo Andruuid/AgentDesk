@@ -7,6 +7,7 @@
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { Catalog } from '../../core/vault/catalog';
 import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
@@ -14,6 +15,7 @@ import { AgentDeskTree } from '../tree/agentDeskTree';
 import { inboxFeature } from './inbox';
 import { projectsFeature } from './projects';
 import { vaultGuardFeature } from './vaultGuard';
+import { vaultWatcherFeature } from './vaultWatcher';
 
 /** Shared services handed to every feature. Extend by adding fields, never by globals. */
 export interface FeatureContext {
@@ -37,8 +39,15 @@ export interface FeatureContext {
   readonly vaultLock: SharedLock;
   /** Fires after this window wrote or removed a project (the git-guard re-checks repos[]). */
   readonly onDidChangeProjects: vscode.Event<void>;
-  /** Call after writing project.md files; refreshes the tree and fires onDidChangeProjects. */
+  /** Call after writing project.md files; rescans the catalog, refreshes the tree and fires onDidChangeProjects. */
   projectsChanged(): void;
+  /**
+   * In-memory catalog of vault front-matter (S-04, performance rule 3). Read
+   * projects (later items, sessions) from here, never from disk; `await
+   * catalog.ready()` first. Kept live by the vaultWatcher feature; the tree
+   * refreshes on every `catalog.onDidChange`.
+   */
+  readonly catalog: Catalog;
 }
 
 export interface Feature {
@@ -46,7 +55,7 @@ export interface Feature {
   activate(ctx: FeatureContext): void | Promise<void>;
 }
 
-const FEATURES: readonly Feature[] = [inboxFeature, projectsFeature, vaultGuardFeature];
+const FEATURES: readonly Feature[] = [inboxFeature, projectsFeature, vaultGuardFeature, vaultWatcherFeature];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
 
@@ -57,14 +66,20 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
   const projectsChanged = new vscode.EventEmitter<void>();
   const vaultRoot = (): string =>
     resolveVaultPath(vscode.workspace.getConfiguration('agentdesk').get<string>('vaultPath'));
+  const catalog = new Catalog((message, err) => log.error(message, err));
+  const catalogListener = catalog.onDidChange(() => tree.refresh());
 
   extension.subscriptions.push(
     log,
     tree,
     vaultChanged,
     projectsChanged,
+    { dispose: () => (catalogListener.dispose(), catalog.dispose()) },
     vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
-    vscode.commands.registerCommand('agentdesk.refreshTree', () => tree.refresh()),
+    vscode.commands.registerCommand('agentdesk.refreshTree', () => {
+      void catalog.refresh();
+      tree.refresh();
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('agentdesk.vaultPath')) return;
       tree.refresh();
@@ -82,9 +97,11 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     vaultLock: new SharedLock(path.join(extension.globalStorageUri.fsPath, 'runtime', 'vault.lock')),
     onDidChangeProjects: projectsChanged.event,
     projectsChanged: () => {
+      // The watcher would catch the write too; the rescan makes it immediate.
+      void catalog.refresh().then(() => projectsChanged.fire());
       tree.refresh();
-      projectsChanged.fire();
     },
+    catalog,
   };
 
   for (const feature of FEATURES) {
