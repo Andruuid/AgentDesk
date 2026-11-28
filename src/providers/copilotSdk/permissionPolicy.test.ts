@@ -33,7 +33,16 @@ const policy = new PathPolicy({ readRoots: [repo, ctx], writeRoots: [repo] });
 
 function setup() {
   const events: AgentEvent[] = [];
-  const broker = new PermissionBroker({ emit: (e) => events.push(e), idPrefix: 's' });
+  // Resolves waiters on the next `permission` event. decidePermission awaits
+  // fs.realpath (libuv thread pool) before it asks, so under a loaded parallel
+  // run the prompt can show up well after one macrotask: wait for the event
+  // itself (or for the decision to settle without a prompt), never a timer.
+  let onPermission: (() => void) | undefined;
+  const push = (e: AgentEvent) => {
+    events.push(e);
+    if (e.type === 'permission') onPermission?.();
+  };
+  const broker = new PermissionBroker({ emit: push, idPrefix: 's' });
   // The S-24 flagger's path / command part (vaultSafety.ts).
   broker.addFlagger((r) => flagReason(checkWrite({ path: r.path, command: r.command }, { vaultRoot: vault })));
   let n = 0;
@@ -41,14 +50,22 @@ function setup() {
     policy,
     cwd: repo,
     ask: (q: Parameters<PermissionBroker['request']>[0]) => broker.request(q),
-    emit: (e: AgentEvent) => events.push(e),
+    emit: push,
     nextId: () => `s:r${++n}`,
   };
   /** Starts a decision and answers its prompt (when one shows) with `answer`. */
   const decide = async (req: SdkPermissionRequest, answer?: 'allow' | 'allowAlways' | 'deny') => {
     const before = events.length;
+    const prompted = new Promise<void>((r) => (onPermission = r));
     const p = decidePermission(req, deps);
-    await new Promise((r) => setTimeout(r, 0));
+    await Promise.race([
+      prompted,
+      p.then(
+        () => undefined,
+        () => undefined,
+      ),
+    ]);
+    onPermission = undefined;
     const asked = events.slice(before).find((e) => e.type === 'permission');
     if (asked?.type === 'permission' && answer) broker.respond(asked.requestId, answer);
     return { outcome: await p, asked, emitted: events.slice(before) };

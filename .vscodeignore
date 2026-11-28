@@ -8,17 +8,39 @@
 !media/**
 !package.json
 !README.md
+!CHANGELOG.md
 !LICENSE
 # S-35: the Copilot SDK is not bundled (esbuild external); it ships with its
 # runtime dependencies and the per-platform runtime package from node_modules.
-# `npm run package` keeps --no-dependencies, so this list is the whole set.
-# The platform package is the big part (win32-x64: ~208 MB unpacked); per-OS
-# .vsix files with `vsce package --target` are S-43.
-!node_modules/@microsoft/copilot-sdk/**
+# npm installs only the current platform's runtime package (win32-x64:
+# ~208 MB unpacked), so `npm run package` builds a per-target .vsix
+# (`vsce package --target`, scripts/package.mjs; S-43).
+# S-43: only the files the extension host loads. vsce keeps a file that
+# matches any "!" line, whatever the order, so each line names exactly what
+# ships (this keeps the .vsix under vsce's 100-.js-file "bundle your
+# extension" threshold). The extension require()s the SDK, so its CommonJS
+# build (dist/cjs) runs; that loads koffi and zod through their .cjs entries,
+# vscode-jsonrpc through lib/node + lib/common, and lossless-json through
+# import() (ESM). Type declarations, source maps, docs, tests, ESM twins and
+# browser builds stay out.
+!node_modules/@microsoft/copilot-sdk/package.json
+!node_modules/@microsoft/copilot-sdk/README.md
+!node_modules/@microsoft/copilot-sdk/dist/cjs/**/*.{js,json}
+!node_modules/@microsoft/copilot-sdk/dist/extension-manifest.schema.json
 !node_modules/@microsoft/copilot-sdk-*/**
-!node_modules/koffi/**
-!node_modules/lossless-json/**
-!node_modules/vscode-jsonrpc/**
-!node_modules/zod/**
+!node_modules/koffi/package.json
+!node_modules/koffi/LICENSE.txt
+!node_modules/koffi/*.cjs
+!node_modules/koffi/src/**/*.cjs
+!node_modules/lossless-json/package.json
+!node_modules/lossless-json/LICENSE.md
+!node_modules/lossless-json/lib/esm/!(*.test).js
+!node_modules/vscode-jsonrpc/package.json
+!node_modules/vscode-jsonrpc/License.txt
+!node_modules/vscode-jsonrpc/thirdpartynotices.txt
+!node_modules/vscode-jsonrpc/lib/{common,node}/*.js
+!node_modules/zod/package.json
+!node_modules/zod/LICENSE
+!node_modules/zod/**/*.cjs
 # Never ship the SDK spikes (S-00), even if the allow-list grows.
 spikes/**

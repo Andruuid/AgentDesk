@@ -30,6 +30,10 @@ export default defineConfig(({ mode }) => {
       minify: mode === 'production',
       modulePreload: false,
       cssCodeSplit: true,
+      // One self-contained file per webview on purpose (no code splitting,
+      // see above), loaded from disk, so Vite's 500 kB network hint doesn't
+      // apply. chat/item carry React + markdown-it + highlight.js (~0.6 MB).
+      chunkSizeWarningLimit: 1024,
       rolldownOptions: {
         input: { [name]: here(entry) },
         output: {

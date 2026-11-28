@@ -10,7 +10,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Each job packages the .vsix for its own platform (S-43): npm installs
+        # only that platform's Copilot SDK runtime, so a .vsix is valid only
+        # for the vsce target it was built on.
+        include:
+          - os: windows-latest
+            target: win32-x64
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: macos-latest
+            target: darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +28,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run ci
+      # check:full (incl. README and telemetry checks), then
+      # `vsce package --target <matrix.target>` (scripts/package.mjs fails if
+      # the runner's platform doesn't match the target).
+      - run: npm run check:full
+      - run: npm run package -- --target ${{ matrix.target }}
       # Smoke test in a real VS Code (S-03). Linux has no display: xvfb.
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
@@ -29,6 +42,6 @@ jobs:
         run: npm run test:smoke
       - uses: actions/upload-artifact@v4
         with:
-          name: agentdesk-vsix-${{ matrix.os }}
-          path: '*.vsix'
+          name: agentdesk-${{ matrix.target }}-vsix
+          path: agentdesk-${{ matrix.target }}-*.vsix
           if-no-files-found: error

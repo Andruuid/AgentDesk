@@ -4,16 +4,27 @@
   "description": "Organise AI chat sessions by project, work item and phase, with a context vault outside git.",
   "version": "0.0.1",
   "publisher": "agentdesk-dev",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#3B4A5A",
+    "theme": "dark"
+  },
   "license": "UNLICENSED",
   "private": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/Andruuid/AgentDesk"
   },
+  "bugs": {
+    "url": "https://github.com/Andruuid/AgentDesk/issues"
+  },
+  "homepage": "https://github.com/Andruuid/AgentDesk#readme",
   "engines": {
     "vscode": "^1.146.0"
   },
   "categories": [
+    "AI",
+    "Chat",
     "Other"
   ],
   "main": "./dist/extension.js",
@@ -634,9 +645,9 @@
     "watch": "node esbuild.mjs --watch",
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && vitest run --changed --passWithNoTests && npm run build",
-    "check:full": "npm run typecheck && npm run lint && vitest run && npm run build",
+    "check:full": "npm run typecheck && npm run lint && vitest run && npm run build && node scripts/check-readme.mjs && node scripts/check-telemetry.mjs",
     "vscode:prepublish": "npm run build:prod",
-    "package": "vsce package --skip-license",
+    "package": "node scripts/package.mjs",
     "ci": "npm run check:full && npm run package",
     "build:smoke": "esbuild test/smoke/*.test.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:mocha --outdir=out/test/smoke --log-level=warning",
     "test:smoke": "npm run build && npm run build:smoke && vscode-test"
@@ -675,5 +686,17 @@
     "typescript-eslint": "^8.74.0",
     "vite": "^8.4.0",
     "vitest": "^4.1.2"
-  }
+  },
+  "keywords": [
+    "copilot",
+    "claude",
+    "ai",
+    "agent",
+    "chat",
+    "kanban",
+    "work items",
+    "context",
+    "vault",
+    "sessions"
+  ]
 }
