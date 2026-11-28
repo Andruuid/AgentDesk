@@ -1,8 +1,16 @@
-# AgentDesk — slice plan (v2: 43 coarser slices, 4 lanes)
+# AgentDesk — slice plan (v3: 41 slices for v1, 4 lanes, 3 slices parked)
 
 Source of scope: `AGENTDESK_BUILD_PROMPT.md` (authoritative), plus the decisions below. There are no `specs/`, `docs/adr/` or `CLAUDE.md` files yet, so no ADR conflicts exist. Greenfield repo, linked to `https://github.com/Andruuid/AgentDesk` (branch `main`, which so far holds only a README).
 
-v2 regroups the earlier 83 slices into 43 so there are fewer review stops, and orders them into lanes that can run in parallel.
+v2 regrouped the earlier 83 slices into 43 so there are fewer review stops, and ordered them into lanes that can run in parallel.
+
+v3 applies the pre-build review (2026-11-28). Slice IDs are unchanged, so the v1 lanes skip from S-38 to S-42:
+
+- **Several windows on one vault** is now a design rule (own section below). It changes S-03, S-15, S-21, S-30 and S-31.
+- **New S-00:** both agent SDKs are tried before the provider interface (S-05) and the transcript format (S-19) are fixed.
+- **S-39–S-41 (Claude Code over a Copilot proxy) are parked** until after v1.
+- **S-24 gains a per-turn `git status` check** that finds agent writes made through a shell. S-36 and S-38 use it.
+- **Lanes:** two run at once instead of three; S-15 waits for S-19; S-17 now runs before S-16.
 
 ## Decisions taken
 
@@ -12,15 +20,17 @@ v2 regroups the earlier 83 slices into 43 so there are fewer review stops, and o
 - The first chat provider is `vscode.lm`. The Copilot SDK comes later behind the same `AgentProvider` interface.
 - Chat UI: AgentDesk's **own webview chat panel**, not VS Code's Chat Participant API — the spec needs a custom header (project color, phase), inline Approve/Deny/Always prompts, files-touched chips, and the same panel for Claude Code sessions.
 - If a provider SDK doesn't report a file write before it happens, the files-touched diff uses `git HEAD` as its baseline (S-36, also used by S-38).
+- Agent writes that bypass file-edit events (a shell `cp`, for example) are found after each turn by comparing `git status` before and after (S-24). They can be flagged, not prevented.
 - Context files: the "Add Files…" picker is the guaranteed path (S-13); drag & drop is a separate slice (S-14) and may require Shift-drop.
 - Claude Code (Anthropic billing): the extension bundles only the Agent SDK's JS and runs it against a **user-installed `claude` CLI**; hidden when that CLI is missing, too old, or not logged in (S-37).
-- **Claude Code on a Copilot subscription** (third mode):
-  - Route: the Claude Agent SDK runs against a **loopback proxy inside AgentDesk** that speaks the Anthropic Messages API and sends every model call through `vscode.lm` (Copilot). `vscode.lm` only returns models the org's Copilot policy enables and bills the Copilot plan. Plus an escape hatch that opens VS Code's own built-in Claude agent (no AgentDesk transcript for those).
-  - Models: Claude-family Copilot models only. CLI: the same user-installed `claude` CLI; no Anthropic login needed.
-  - Order: Anthropic-billed Claude Code first, then this mode.
-  - Data model: the provider stays `claude-code`; every session has `billing: copilot | anthropic`. A session never switches billing route on resume.
+- **Claude models on a Copilot subscription:**
+  - v1 route: a Copilot SDK session (S-35/S-36) with a Claude model chosen in the model picker — GitHub's own agent harness, billed to the Copilot plan. **Assumption:** the Copilot CLI lists Claude models for your plan; S-00 checks it. Plus an escape hatch that opens VS Code's own built-in Claude agent (S-42; no AgentDesk transcript for those).
+  - Parked until after v1: running the Claude Code harness itself on the Copilot plan, through a loopback proxy over `vscode.lm` (S-39–S-41, see "Parked until after v1").
+  - Data model: every session has `billing: copilot | anthropic` (S-37). A session never switches billing route on resume.
 - Transcripts keep **full tool output**, and search indexes it.
 - Build fast: per slice only a quick check; performance is a design concern now and measured later.
+- Several VS Code windows share one vault at the same time; the rules are in "Several windows, one vault".
+- The provider interface and the transcript format are designed from recorded SDK event streams (S-00), not from `vscode.lm` alone.
 
 ## Tech stack (agreed)
 
@@ -37,12 +47,12 @@ v2 regroups the earlier 83 slices into 43 so there are fewer review stops, and o
 | Front-matter | `yaml` package + own splitter, so note bodies round-trip byte-for-byte |
 | Chat markdown | `markdown-it` with `html: false` + `highlight.js`, colors mapped to theme variables |
 | Kanban drag & drop | `@dnd-kit` |
-| Search | Hybrid: SQLite FTS5 compiled to WebAssembly (no native module; library chosen in S-31 — must ship FTS5 and file-backed storage) on disk for full text; MiniSearch in memory for fuzzy name matching; both in a `worker_threads` worker. `pdfjs-dist` legacy Node build for PDF text, also in the worker |
+| Search | Hybrid: SQLite FTS5 on disk for full text — Node's built-in `node:sqlite` if the extension host of the minimum VS Code version has it with FTS5 (checked first in S-31), otherwise SQLite compiled to WebAssembly (no native module; must ship FTS5 and file-backed storage). MiniSearch in memory for fuzzy name matching; both in a `worker_threads` worker. Only one window writes the index at a time. `pdfjs-dist` legacy Node build for PDF text, also in the worker |
 | Git | `git` CLI spawned from `core/`; built-in `vscode.git` API only for branch-change events |
 | File watching | `vscode.workspace.createFileSystemWatcher` (no chokidar) |
 | Fuzzy pickers | VS Code QuickPick's built-in matching |
 | Dates | `Intl` / `Date`, no date library |
-| Providers | `vscode.lm`; `@github/copilot-sdk` (exact version pin); `@anthropic-ai/claude-agent-sdk` against a user-installed `claude` CLI, billed by Anthropic or — through AgentDesk's loopback proxy (Node `http`) over `vscode.lm` — by the Copilot plan; `@anthropic-ai/sdk` as a dev dependency only, for proxy conformance tests |
+| Providers | `vscode.lm`; `@github/copilot-sdk` (exact version pin); `@anthropic-ai/claude-agent-sdk` against a user-installed `claude` CLI, billed by Anthropic. Parked with S-39–S-41: the loopback proxy (Node `http`) over `vscode.lm`, and `@anthropic-ai/sdk` as a dev dependency for its conformance tests |
 | Tests | Vitest for `core/`; Vitest + `happy-dom` + `@testing-library/react` for webviews; `@vscode/test-electron` (Mocha) for smoke tests |
 | Lint / format | ESLint flat config + `typescript-eslint`, Prettier (from S-02) |
 | CI / packaging | GitHub Actions on windows-latest, ubuntu-latest (xvfb), macos-latest; `@vscode/vsce` |
@@ -56,8 +66,18 @@ No performance tests while building. The design must still hold up after **~1 ye
 3. **Metadata, not files.** Projects, items and sessions live in an in-memory catalog of front-matter only (session files: first few KB), built in the background and updated from the watcher. Tree, board, Today, switcher and auto-archive read the catalog. Full transcripts are loaded only for open sessions. The catalog interface allows a persistent cache later without touching consumers.
 4. **Heavy work runs in a worker thread**: index build/updates, PDF extraction, vault fingerprints.
 5. **Search scales on disk** (FTS5), plus a small in-memory name index for fuzzy matching.
-6. **Writes are proportional to the change.** Transient status (`running`, `needs-input`) stays in memory; session files are written at turn end, done or error. Index updates touch only changed files.
+6. **Writes are proportional to the change.** Transient status (`running`, `needs-input`) is never written to the vault: it stays in memory and is published to one small status file per live session outside the vault (next section). Session files are written at turn end, done or error. Index updates touch only changed files.
 7. **Webviews don't re-render the world.** Streaming deltas batched (≤ every 50 ms); markdown re-renders only the last block; message list and board columns can be virtualized later without a rewrite.
+
+## Several windows, one vault
+
+Several VS Code windows are open at once, one per project or worktree. Each runs its own AgentDesk against the same vault and the same global storage. Every slice follows these rules:
+
+1. **Live status is shared.** Each window publishes the status of its live sessions to `<globalStorage>/runtime/status/<sessionId>.json` (status, workspace folder name, process id, heartbeat every 10 s) and watches that folder. Tree, badge, board and Today show live sessions from all windows. An entry whose heartbeat is older than 30 s is ignored and removed (S-21).
+2. **A session is live in one window only.** Opening a session that is live in another window shows it read-only, with a notice naming that window. Notifications come only from the window that owns the session (S-21).
+3. **One lock for shared writes.** `<globalStorage>/runtime/vault.lock` (process id and heartbeat; taken over when stale) guards read-modify-write of `agentdesk.json`, folder moves (archive, restore) and the auto-archive job (S-03, S-15). Single-file writes such as `item.md` need no lock: they are atomic and the last write wins.
+4. **One index writer.** The window holding `<globalStorage>/runtime/index.lock` updates the search index. The others query it read-only and take over when the lock goes stale. The writer's vault watcher sees changes from every window (S-31).
+5. **Switching never kills a running session.** If the current window has a running or needs-input session, the quick switcher opens the target folder in a new window (S-30).
 
 ## Slice limits (relaxed in v2)
 
@@ -79,25 +99,43 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## Execution: lanes and parallelism
 
-**Prerequisite:** done — the local folder is a git repo tracking `origin/main` on GitHub, so CI runs on push. Lanes start from `main` once S-01–S-05 are merged.
+**Prerequisite:** done — the local folder is a git repo tracking `origin/main` on GitHub, so CI runs on push. Lanes start from `main` once S-00–S-05 are merged.
 
-**Conflict rules (set up in S-01, kept by every slice):** each feature registers itself through its own module in `src/ui/features/` (no growing `extension.ts`); tree node types live in `src/ui/tree/nodes/`; protocol messages are split per webview (`chat.ts`, `board.ts`, `item.ts`). `package.json` `contributes` edits are append-only and resolved at merge.
+**Conflict rules (set up in S-01, kept by every slice):** each feature registers itself through its own module in `src/ui/features/` (no growing `extension.ts`); tree node types live in `src/ui/tree/nodes/`; protocol messages are split per webview (`chat.ts`, `board.ts`, `item.ts`). `package.json` `contributes` edits are append-only and resolved at merge. `src/ui/chat/chatController.ts` stays a thin dispatcher: persistence, status, tools and permissions, files touched, mentions, handoff and each provider's event mapping live in their own modules under `src/ui/chat/` and register with it. Where a slice below lists `chatController.ts`, the change there is a registration line plus the slice's own module.
 
 | Lane | Slices (in order) | Waits for (cross-lane) |
 |---|---|---|
-| **Foundation** (serial) | S-01 → S-02 → S-03, then S-04 ∥ S-05 | — |
-| **A — Vault, tree, board** | S-06 → S-07 → S-08 → S-09 → S-10 → S-11 → S-12 → S-13 → S-14 → S-15 → S-16 → S-17 | S-12: S-19 · S-13: S-20 · S-16: S-34 · S-17: S-21 |
+| **Foundation** | S-00 ∥ (S-01 → S-02 → S-03), then S-04 ∥ S-05 | S-05: S-00 |
+| **A — Vault, tree, board** | S-06 → S-07 → S-08 → S-09 → S-10 → S-11 → S-12 → S-13 → S-14 → S-15 → S-17 → S-16 | S-12: S-19 · S-13: S-20 · S-15: S-19 · S-17: S-21 · S-16: S-34 |
 | **B — Chat core** | S-18 → S-19 → S-20 → S-21 → S-22 → S-23 → S-24 → S-25 → S-26 | S-20: S-06 · S-26: S-12 |
-| **C — Git workflow, search** | S-27 → S-28 → S-29 → S-30 → S-31 → S-32 → S-33 → S-34 | S-28: S-06 · S-29: S-09 · S-30: S-19 · S-31: S-19 |
-| **D — Providers** | S-35 → S-36 → S-37 → S-38 → S-39 → S-40 → S-41 → S-42 | S-35: S-19 · S-36: S-24 · S-42: S-20 |
+| **C — Git workflow, search** | S-27 → S-28 → S-29 → S-30 → S-31 → S-32 → S-33 → S-34 | S-28: S-06 · S-29: S-09 · S-30: S-19, S-21 · S-31: S-19 |
+| **D — Providers** | S-35 → S-36 → S-37 → S-38 → S-42 | starts after lane B is finished (S-26) |
 | **Finish** | S-43 | all |
 
-- **At most 3 lanes run at once** (A, B, C after the foundation). Lane D starts in whichever session frees up first, once S-19 is merged. Each lane runs in its own git worktree and session; I merge lanes into `main` at the "waits for" points.
-- Rough effect: about 21 slice-lengths of wall-clock time instead of 43 serial. That's an estimate from the dependency graph, not a measurement.
+- **At most 2 lanes run at once**, because one person reviews and merges everything. Start with A and B. When a lane is blocked on a wait or finished, its session picks up the next unblocked slice of lane C, then of lane D. Each lane runs in its own git worktree and session; I merge lanes into `main` at the "waits for" points.
+- **Lanes B and D never run at the same time.** Both change the chat modules, `sessionFile.ts` and `snapshotStore.ts`.
+- S-39–S-41 are in no lane (see "Parked until after v1").
+- Rough effect: about 24 slice-lengths of wall-clock time instead of 41 serial. That's an estimate from the dependency graph, not a measurement.
 
 ---
 
-# Foundation (serial)
+# Foundation
+
+## S-00: Record the event streams of both agent SDKs (spike)
+- **Outcome (1 sentence):** One scripted prompt that reads and edits a file in a scratch repo has been run through `@github/copilot-sdk` and `@anthropic-ai/claude-agent-sdk`, the raw event streams are saved, and `docs/provider-events.md` says how each SDK reports text, tool calls, permissions, file edits, session ids and errors.
+- **Why now / depends on:** `providers/types.ts` (S-05) and the transcript format (S-19) are hard to change later, and `vscode.lm` alone is the wrong model for them: with the SDKs, the agent owns the loop, the tools, the history and the file writes. Throwaway code only; nothing ships (S-01's `.vscodeignore` excludes `spikes/`). Depends on nothing and runs alongside S-01–S-03. As a spike it is exempt from the "≤ 1 new integration" limit.
+- **Needs from you:** the Copilot CLI and the `claude` CLI installed and logged in on this machine.
+- **Files (estimated, with path):** `spikes/package.json`, `spikes/.gitignore` (`out/`, `node_modules/`), `spikes/copilot-sdk-hello.mjs`, `spikes/claude-agent-sdk-hello.mjs`, `docs/provider-events.md`
+- **Migration:** no
+- **Acceptance criteria:**
+  1. Given the Copilot CLI installed and logged in, When `node spikes/copilot-sdk-hello.mjs` runs the prompt in a scratch repo, Then every raw SDK event is written to `spikes/out/copilot.jsonl`.
+  2. Given the `claude` CLI installed and logged in, When `node spikes/claude-agent-sdk-hello.mjs` runs the same prompt, Then every raw SDK message is written to `spikes/out/claude.jsonl`.
+  3. Given both logs, When the notes are written, Then `docs/provider-events.md` has one table per SDK covering: text deltas, tool call and result, permission request, file edit (reported before or after the write), shell command, session id and resume, abort, error, and the models offered (including whether the Copilot CLI lists Claude models).
+  4. Given the notes, When they end, Then they propose one `AgentSession` event union and one set of transcript turn kinds that cover both SDKs and `vscode.lm`, for S-05 and S-19 to adopt.
+  5. Given an SDK that can't be installed or authenticated, When its script fails, Then the notes say so and the slice completes with the other one.
+- **Verification:** both scripts run once by hand. No `npm run check` — nothing in the product changes.
+- **Risk:** low — a preview SDK may need a version pin to run at all.
+- **Self-check:** no — 5 files, ~250 lines, 2 integrations (spike exemption).
 
 ## S-01: Tree view lists projects read from the vault
 - **Outcome (1 sentence):** On activation, the AgentDesk tree view shows one node per `projects/*/project.md` in the configured vault plus an empty Inbox, built on the feature-module structure every later slice follows.
@@ -131,8 +169,8 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## S-03: "New Project" writes project.md atomically
 - **Outcome (1 sentence):** `AgentDesk: New Project` creates `projects/<slug>/project.md` (and `agentdesk.json` on the first write) via temp-write-then-rename, and the project appears in the tree.
-- **Why now / depends on:** First write path, reused by everything. Adds the smoke test. Depends on S-02.
-- **Files (estimated, with path):** `src/core/vault/atomicWrite.ts`, `src/core/vault/atomicWrite.test.ts`, `src/core/vault/vaultWriter.ts`, `src/core/vault/vaultWriter.test.ts`, `src/ui/features/projects.ts`, `package.json`, `test/smoke/activation.test.ts`, `.vscode-test.mjs`, `.github/workflows/ci.yml`
+- **Why now / depends on:** First write path, reused by everything. Adds the smoke test and the cross-window vault lock (see "Several windows, one vault"), because `agentdesk.json` is shared by every open window. Depends on S-02.
+- **Files (estimated, with path):** `src/core/vault/atomicWrite.ts`, `src/core/vault/atomicWrite.test.ts`, `src/core/vault/sharedLock.ts`, `src/core/vault/sharedLock.test.ts`, `src/core/vault/vaultWriter.ts`, `src/core/vault/vaultWriter.test.ts`, `src/ui/features/projects.ts`, `package.json`, `test/smoke/activation.test.ts`, `.vscode-test.mjs`, `.github/workflows/ci.yml`
 - **Migration:** yes — `agentdesk.json` v1 (`schemaVersion`, `labels: []`, phases snapshot).
 - **Acceptance criteria:**
   1. Given an unlocked vault, When "Shop Backend" with icon, color and repo `C:\code\shop-backend` is entered, Then `project.md` has that front-matter and the tree shows it.
@@ -140,9 +178,10 @@ No performance tests while building. The design must still hold up after **~1 ye
   3. Given the rename step fails, When the write aborts, Then the old content is intact and no temp file remains.
   4. Given `rename` throws EPERM/EBUSY on Windows, When writing, Then it retries with backoff before failing.
   5. Given the smoke test in CI, When it runs, Then the extension activates and `agentdesk.newProject` is registered.
+  6. Given another window holds the vault lock or has changed `agentdesk.json` since it was read, When this window saves it, Then it waits for the lock, re-reads the file and both changes survive; a lock whose heartbeat is older than 30 s is taken over.
 - **Verification:** `npx vitest run src/core/vault`; `npm run check`; smoke test runs in CI.
 - **Risk:** med — Windows rename semantics; new test harness.
-- **Self-check:** no — 9 files, ~550 lines, 1 integration (test-electron).
+- **Self-check:** no — 11 files, ~750 lines, 1 integration (test-electron).
 
 ## S-04: Vault watcher keeps the catalog and tree live
 - **Outcome (1 sentence):** Hand edits in the vault (new, changed, moved files) update the in-memory catalog and the tree within 1 s, without a reload.
@@ -160,7 +199,7 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## S-05: Chat panel round-trip with the echo provider
 - **Outcome (1 sentence):** `AgentDesk: New Session` opens a chat webview in which a sent message streams back from the echo provider through the `AgentProvider` interface.
-- **Why now / depends on:** Proves React + Vite + strict CSP + typed protocol + provider interface; the echo provider stays the CI test double. Depends on S-03. Can run in parallel with S-04.
+- **Why now / depends on:** Proves React + Vite + strict CSP + typed protocol + provider interface; the echo provider stays the CI test double. The event types in `providers/types.ts` follow the union proposed in `docs/provider-events.md` (S-00). Depends on S-03 and S-00. Can run in parallel with S-04.
 - **Files (estimated, with path):** `src/providers/types.ts`, `src/providers/echo/echoProvider.ts`, `src/shared/protocol/chat.ts`, `src/shared/protocol/chat.test.ts`, `src/ui/webviews/chatPanel.ts`, `src/ui/features/chat.ts`, `webview-ui/vite.config.ts`, `webview-ui/tsconfig.json`, `webview-ui/src/chat/main.tsx`, `webview-ui/src/chat/ChatApp.tsx`, `package.json`
 - **Migration:** no
 - **Acceptance criteria:**
@@ -310,7 +349,7 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## S-15: Archive, restore and auto-archive
 - **Outcome (1 sentence):** Work items, sessions and whole projects can be archived into `archive/…` and restored in one click, and items in Done longer than `agentdesk.autoArchiveDays` (default 14) are archived automatically with an Undo.
-- **Why now / depends on:** Sections 3, 5.1, 7.7. Depends on S-06 (and session files from S-19 for session archiving).
+- **Why now / depends on:** Sections 3, 5.1, 7.7. Depends on S-06 and, cross-lane, S-19 (session files, for session archiving). Folder moves and the daily job run under the vault lock from S-03.
 - **Files (estimated, with path):** `src/core/vault/archiveRepo.ts`, `src/core/vault/archiveRepo.test.ts`, `src/core/workflow/autoArchive.ts`, `src/core/workflow/autoArchive.test.ts`, `src/ui/features/archive.ts`, `src/ui/tree/nodes/archiveNode.ts`, `src/ui/tree/agentDeskTree.ts`, `package.json`
 - **Migration:** yes — `archive/` layout.
 - **Acceptance criteria:**
@@ -319,6 +358,7 @@ No performance tests while building. The design must still hold up after **~1 ye
   3. Given a project with a running session, When archiving, Then it is refused.
   4. Given a locked file (EBUSY), When archiving, Then nothing is half-moved and the file is named.
   5. Given items in Done for 15 and 13 days, When the daily job runs, Then only the first is archived; `autoArchiveDays: 0` disables it; Undo restores the batch.
+  6. Given two windows open, When the daily job is due or both archive the same item, Then the moves run under the vault lock in one window only, and the other window sees the result through its watcher.
 - **Verification:** `npx vitest run src/core/vault/archiveRepo.test.ts src/core/workflow`; `npm run check`.
 - **Risk:** med — folder moves on Windows with open handles.
 - **Self-check:** no — 8 files, ~800 lines.
@@ -374,7 +414,7 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## S-19: Sessions are saved, resumed, titled and moved
 - **Outcome (1 sentence):** Every session is written to a markdown transcript after each turn, appears in the tree, reopens with its full history, gets an auto-title after the first exchange (manual rename wins), and can be moved to another work item.
-- **Why now / depends on:** The vault is the source of truth; search, handoff and every provider build on this file format. Depends on S-18, S-04.
+- **Why now / depends on:** The vault is the source of truth; search, handoff and every provider build on this file format. The turn kinds follow `docs/provider-events.md` (S-00), so SDK tool calls, permission requests and shell commands fit without a format change. Depends on S-18, S-04.
 - **Files (estimated, with path):** `src/core/session/sessionFile.ts`, `src/core/session/sessionFile.test.ts`, `src/core/session/autoTitle.ts`, `src/core/session/autoTitle.test.ts`, `src/core/vault/sessionRepo.ts`, `src/core/vault/sessionRepo.test.ts`, `src/ui/chat/chatController.ts`, `src/ui/features/sessions.ts`, `src/ui/tree/nodes/sessionNode.ts`, `src/providers/lm/lmProvider.ts`, `webview-ui/src/chat/ChatApp.tsx`, `package.json`
 - **Migration:** yes — session file v1 (`id`, `title`, `titleSource`, `workItem`, `provider`, `model`, `status`, `created`, `updated`, `archived`, `filesTouched[]`, `summary`; body with HTML-comment turn markers).
 - **Acceptance criteria:**
@@ -404,20 +444,21 @@ No performance tests while building. The design must still hold up after **~1 ye
 - **Self-check:** no — 10 files, ~700 lines, 1 crossing.
 
 ## S-21: Session status, needs-input badge and notifications
-- **Outcome (1 sentence):** Sessions show live status (`idle`, `running`, `needs-input`, `error`, `done`) in the tree with a needs-input count on the view badge, and a notification with "Open" appears when a hidden session finishes or needs input, unless turned off globally or per project.
-- **Why now / depends on:** Section 2 status, 7.6 notifications; feeds the board dot and Today. Depends on S-19.
-- **Files (estimated, with path):** `src/core/session/statusMachine.ts`, `src/core/session/statusMachine.test.ts`, `src/core/session/statusBus.ts`, `src/core/workflow/notifyPolicy.ts`, `src/core/workflow/notifyPolicy.test.ts`, `src/ui/chat/chatController.ts`, `src/ui/tree/nodes/sessionNode.ts`, `src/ui/tree/agentDeskTree.ts`, `src/ui/features/notifications.ts`, `package.json`
+- **Outcome (1 sentence):** Sessions show live status (`idle`, `running`, `needs-input`, `error`, `done`) in the tree of every open window with a needs-input count on the view badge, and a notification with "Open" appears when a hidden session finishes or needs input, unless turned off globally or per project.
+- **Why now / depends on:** Section 2 status, 7.6 notifications; feeds the board dot and Today. Implements rules 1 and 2 of "Several windows, one vault". Depends on S-19.
+- **Files (estimated, with path):** `src/core/session/statusMachine.ts`, `src/core/session/statusMachine.test.ts`, `src/core/session/statusBus.ts`, `src/core/session/statusPublisher.ts`, `src/core/session/statusPublisher.test.ts`, `src/core/workflow/notifyPolicy.ts`, `src/core/workflow/notifyPolicy.test.ts`, `src/ui/chat/chatController.ts`, `src/ui/tree/nodes/sessionNode.ts`, `src/ui/tree/agentDeskTree.ts`, `src/ui/features/notifications.ts`, `package.json`
 - **Migration:** yes — `project.md` `notify`.
 - **Acceptance criteria:**
   1. Given a message is sent, When streaming starts, Then the session shows `running` and its item a running dot.
   2. Given two sessions waiting on prompts, When rendered, Then both show "? needs input" and the view badge shows 2.
-  3. Given status changes during a turn, When they happen, Then they stay in memory; after a restart nothing shows `running` or `needs-input`.
-  4. Given a hidden panel, When its session finishes, Then a notification with "Open" appears; a visible, focused panel gets none.
-  5. Given `notify: false` on the project or `agentdesk.notifications` off, When a session needs input, Then no notification appears.
-  6. Given "Mark as Done", When clicked, Then the status is `done` and persisted.
+  3. Given status changes during a turn, When they happen, Then nothing is written to the vault; after a restart nothing shows `running` or `needs-input`.
+  4. Given a session waiting for input in window A, When window B renders its tree, Then B shows it as "? needs input" and counts it in the badge within 2 s; when window A dies, the entry disappears once its heartbeat is 30 s old.
+  5. Given a session live in window A, When it is opened in window B, Then it opens read-only with a notice naming window A's folder.
+  6. Given a hidden panel, When its session finishes or needs input, Then the owning window shows a notification with "Open"; a visible, focused panel gets none, and none appears with `notify: false` on the project or `agentdesk.notifications` off.
+  7. Given "Mark as Done", When clicked, Then the status is `done` and persisted.
 - **Verification:** `npx vitest run src/core/session src/core/workflow`; `npm run check`.
-- **Risk:** low.
-- **Self-check:** no — 10 files, ~650 lines.
+- **Risk:** low/med — status files and heartbeats across windows.
+- **Self-check:** no — 12 files, ~850 lines.
 
 ## S-22: Agent tools with inline permission prompts
 - **Outcome (1 sentence):** The `vscode.lm` provider runs a tool loop with read-only tools (`read_file`, `list_files`, `search_text`) limited to `cwd` and the context folder, plus a `propose_edit` tool that pauses for an inline Approve / Deny / Always-for-this-session prompt and applies changes through `WorkspaceEdit`.
@@ -450,18 +491,20 @@ No performance tests while building. The design must still hold up after **~1 ye
 - **Self-check:** no — 9 files, ~650 lines, 1 crossing.
 
 ## S-24: Flag agent writes that target or copy the vault
-- **Outcome (1 sentence):** A proposed agent write into the vault, or whose content matches a vault context file, is flagged red in the permission prompt and can only be approved individually, never via "Always".
-- **Why now / depends on:** Section 8 second line of defence; must exist before the SDK providers. Depends on S-22, S-04.
-- **Files (estimated, with path):** `src/core/safety/vaultLeakDetector.ts`, `src/core/safety/vaultLeakDetector.test.ts`, `src/core/safety/vaultFingerprints.ts` (context text files only, off the main thread, cached by mtime), `src/core/agent/permissionBroker.ts`, `src/shared/protocol/chat.ts`, `webview-ui/src/chat/PermissionPrompt.tsx`
+- **Outcome (1 sentence):** A proposed agent write into the vault, or whose content matches a vault context file, is flagged red in the permission prompt and can only be approved individually, never via "Always", and files the agent created or changed by other means (a shell command) are found by comparing `git status` before and after each turn and flagged the same way.
+- **Why now / depends on:** Section 8 second line of defence; must exist before the SDK providers. Both SDK agents have a shell, so a permission-prompt check alone misses `cp`; the per-turn check works for every provider and also feeds files touched. Depends on S-22, S-23, S-04.
+- **Files (estimated, with path):** `src/core/safety/vaultLeakDetector.ts`, `src/core/safety/vaultLeakDetector.test.ts`, `src/core/safety/vaultFingerprints.ts` (context text files only, off the main thread, cached by mtime), `src/core/git/turnChanges.ts`, `src/core/git/turnChanges.test.ts`, `src/core/agent/permissionBroker.ts`, `src/ui/chat/chatController.ts`, `src/shared/protocol/chat.ts`, `webview-ui/src/chat/PermissionPrompt.tsx`
 - **Migration:** no
 - **Acceptance criteria:**
   1. Given a write to `C:\AgentDeskVault\…`, When proposed, Then it is flagged "writes into the vault".
   2. Given content equal to `context/ticket.md` (line endings ignored), When proposed, Then it is flagged "copies vault file ticket.md".
   3. Given ≥ 10 consecutive identical lines from a context file, When proposed, Then it is flagged.
   4. Given "Always" active, When a flagged write arrives, Then it still prompts.
+  5. Given a turn during which `docs/ticket.md` appeared in the repo with the content of `context/ticket.md` and no edit was proposed, When the turn ends, Then the chat shows a red "vault content copied to docs/ticket.md" notice with "Delete File" and "Keep", and the file is added to `filesTouched`.
+  6. Given files that were already modified before the turn, or a `cwd` that isn't a git repo, When the turn ends, Then only files changed during the turn are reported, and without a repo the check is skipped.
 - **Verification:** `npx vitest run src/core/safety`; `npm run check`.
 - **Risk:** med/high — thresholds trade false alarms against misses.
-- **Self-check:** no — 6 files, ~500 lines, 1 crossing.
+- **Self-check:** no — 9 files, ~750 lines, 1 crossing.
 
 ## S-25: @file and #context mentions
 - **Outcome (1 sentence):** Typing `@` in the chat input suggests workspace files and `#` suggests the work item's vault context files, and the chosen file's content is attached to the next message.
@@ -540,8 +583,8 @@ No performance tests while building. The design must still hold up after **~1 ye
 - **Self-check:** no — 6 files, ~450 lines, 1 integration (`vscode.git`).
 
 ## S-30: Quick switcher
-- **Outcome (1 sentence):** Ctrl+Alt+P lists active work items across projects by fuzzy match; picking one opens its worktree or repo folder (or checks out its branch after confirming a dirty tree) and then its last session.
-- **Why now / depends on:** Section 7.3. Depends on S-29 and, cross-lane, S-19.
+- **Outcome (1 sentence):** Ctrl+Alt+P lists active work items across projects by fuzzy match; picking one opens its worktree or repo folder (or checks out its branch after confirming a dirty tree) and then its last session, in a new window whenever the current one has a running session.
+- **Why now / depends on:** Section 7.3. Opening a folder in the same window restarts the extension host and would end running sessions, hence the new-window rule. Depends on S-29 and, cross-lane, S-19 and S-21 (session status).
 - **Files (estimated, with path):** `src/core/workflow/switchTarget.ts`, `src/core/workflow/switchTarget.test.ts`, `src/core/git/branchOps.ts`, `src/core/git/branchOps.test.ts`, `src/ui/switcher/quickSwitcher.ts`, `src/ui/switcher/pendingOpen.ts`, `src/ui/features/switcher.ts`, `package.json`
 - **Migration:** no
 - **Acceptance criteria:**
@@ -549,13 +592,14 @@ No performance tests while building. The design must still hold up after **~1 ye
   2. Given a worktree, When picked, Then that folder opens; after the window reloads, the last session opens.
   3. Given the folder is already open, When picked, Then the session opens without a reload.
   4. Given a branch but no worktree and a clean tree, When picked, Then the branch is checked out; with uncommitted changes a modal asks first (no automatic stash); a failed checkout shows git's message.
+  5. Given a running or needs-input session in this window, When an item in another folder is picked, Then that folder opens in a new window, the session keeps running, and the new window opens the item's last session.
 - **Verification:** `npx vitest run src/core/workflow src/core/git`; `npm run check`.
 - **Risk:** med — state handoff across window reloads; touches the working tree.
-- **Self-check:** no — 8 files, ~600 lines.
+- **Self-check:** no — 8 files, ~650 lines.
 
 ## S-31: Full-text search of sessions
 - **Outcome (1 sentence):** `AgentDesk: Search` (Ctrl+Alt+F) queries an on-disk SQLite FTS5 index of session titles and transcript turns (tool output included), maintained in a worker thread, and opens the chosen session.
-- **Why now / depends on:** Section 6; performance rules 4–5. Depends on S-30 (lane order) and, cross-lane, S-19.
+- **Why now / depends on:** Section 6; performance rules 4–5. Step 1: check whether `node:sqlite` with FTS5 loads in the extension host of the minimum VS Code version; use it if so, otherwise pick a WASM build. The index lock reuses `sharedLock.ts` from S-03. Depends on S-30 (lane order) and, cross-lane, S-19.
 - **Files (estimated, with path):** `src/core/index/searchIndex.ts`, `src/core/index/ftsStore.ts`, `src/core/index/ftsStore.test.ts`, `src/core/index/indexDocuments.ts`, `src/core/index/indexDocuments.test.ts`, `src/core/index/indexWorker.ts`, `esbuild.mjs`, `src/ui/search/searchQuickPick.ts`, `src/ui/features/search.ts`, `package.json`
 - **Migration:** yes — index database schema v1 in global storage.
 - **Acceptance criteria:**
@@ -564,9 +608,10 @@ No performance tests while building. The design must still hold up after **~1 ye
   3. Given a word only in a tool result, When searched, Then the session is found.
   4. Given the first build running, When searching, Then the QuickPick shows "Indexing… n of m" with partial results and other commands stay responsive.
   5. Given a result, When selected, Then the session opens.
+  6. Given two windows open, When both start, Then one holds the index lock and writes; the other queries read-only and takes over within 30 s of the first closing.
 - **Verification:** `npx vitest run src/core/index`; `npm run check`.
-- **Risk:** med/high — choosing a WASM SQLite build with FTS5 and file storage; bundling the `.wasm` for a worker; Windows file locking.
-- **Self-check:** no — 10 files, ~800 lines, 1 integration (WASM SQLite).
+- **Risk:** med/high — whether `node:sqlite` is usable is unverified; otherwise choosing a WASM SQLite build with FTS5 and file storage and bundling the `.wasm` for a worker; Windows file locking; reading the index while another window writes it.
+- **Self-check:** no — 10 files, ~900 lines, 1 integration (SQLite).
 
 ## S-32: Incremental index, items, context files and fuzzy names
 - **Outcome (1 sentence):** The index updates only changed files from the watcher and also covers work items (title, notes, labels, key, branch) and context md/txt files, with an in-memory name index adding typo-tolerant matches.
@@ -618,7 +663,7 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## S-35: Copilot SDK provider with fallback
 - **Outcome (1 sentence):** When the Copilot CLI/SDK is installed and authenticated, sessions stream replies through `@github/copilot-sdk`; otherwise they fall back to `vscode.lm`, and the chat header shows which one runs.
-- **Why now / depends on:** The spec's primary provider, added once chat is stable. Step 1: read the installed package's README/types. Depends, cross-lane, on S-19.
+- **Why now / depends on:** The spec's primary provider, added once chat is stable. Starts from the S-00 notes; re-check the installed package's types if the version has changed since. Depends, cross-lane, on S-19.
 - **Files (estimated, with path):** `src/providers/copilotSdk/copilotSdkProvider.ts`, `src/providers/copilotSdk/eventMapper.ts`, `src/providers/copilotSdk/eventMapper.test.ts`, `src/providers/registry.ts`, `esbuild.mjs`, `package.json`, `webview-ui/src/chat/ChatHeader.tsx`
 - **Migration:** no
 - **Acceptance criteria:**
@@ -626,26 +671,28 @@ No performance tests while building. The design must still hold up after **~1 ye
   2. Given the CLI missing or not logged in, When checking, Then it falls back within 3 s and the header says "Copilot (VS Code LM)", with the login command for the second case.
   3. Given Stop, When clicked, Then the SDK turn aborts.
   4. Given deactivation, When disposed, Then no Copilot CLI child process remains on Windows.
+  5. Given Claude models enabled for the Copilot plan, When the model picker opens in an SDK session, Then they are listed and one of them answers a message.
 - **Verification:** `npx vitest run src/providers/copilotSdk`; manual run; `npm run check`.
 - **Risk:** high — preview SDK, process lifecycle.
 - **Self-check:** no — 7 files, ~600 lines, 1 integration.
 
 ## S-36: Copilot SDK tools, permissions, files touched and resume
-- **Outcome (1 sentence):** The SDK's tool, permission and file-edit events feed AgentDesk's tool entries, permission prompts (with vault-leak flag) and files touched (snapshot, or `git HEAD` baseline when the SDK reports a write only afterwards), and reopening a session resumes the SDK's own session.
+- **Outcome (1 sentence):** The SDK's tool, permission and file-edit events feed AgentDesk's tool entries, permission prompts (with vault-leak flag) and files touched (pre-edit snapshot when the SDK reports a write beforehand, otherwise the per-turn `git status` check from S-24 with a `git HEAD` baseline), and reopening a session resumes the SDK's own session.
 - **Why now / depends on:** Parity with the `vscode.lm` agent. Depends on S-35 and, cross-lane, S-22–S-24.
 - **Files (estimated, with path):** `src/providers/copilotSdk/eventMapper.ts`, `src/providers/copilotSdk/eventMapper.test.ts`, `src/providers/copilotSdk/copilotSdkProvider.ts`, `src/providers/copilotSdk/resume.test.ts`, `src/core/git/headBaseline.ts`, `src/core/git/headBaseline.test.ts`, `src/core/session/snapshotStore.ts`, `src/core/session/sessionFile.ts`, `src/ui/diff/snapshotContentProvider.ts`, `src/ui/chat/chatController.ts`
 - **Migration:** yes — session `providerSessionId`.
 - **Acceptance criteria:**
-  1. Given a write request, When it arrives, Then the inline prompt shows and the write happens only after Approve; a vault-targeting write is flagged and never auto-approved.
-  2. Given a write reported beforehand, When done, Then it has a pre-edit snapshot; one reported afterwards diffs against `git HEAD`, labelled as such.
-  3. Given a session with `providerSessionId`, When reopened, Then the SDK resumes it; if unknown, the transcript is replayed with a notice.
+  1. Given a write request, When it arrives, Then the inline prompt shows and the write happens only after Approve; a vault-targeting write, or a shell command that names a vault path, is flagged and never auto-approved.
+  2. Given a write reported beforehand, When done, Then it has a pre-edit snapshot; one reported afterwards, or made through a shell command, is picked up by the per-turn check and diffs against `git HEAD`, labelled as such.
+  3. Given the agent runs a shell command that copies `context/ticket.md` into the repo, When the turn ends, Then the vault-copy notice from S-24 appears.
+  4. Given a session with `providerSessionId`, When reopened, Then the SDK resumes it; if unknown, the transcript is replayed with a notice.
 - **Verification:** `npx vitest run src/providers/copilotSdk src/core/git`; manual run; `npm run check`.
 - **Risk:** high — preview event model; after-the-fact writes can be flagged but not blocked.
 - **Self-check:** no — 10 files, ~800 lines, 1 migration.
 
 ## S-37: Claude Code provider (Anthropic billing) with billing badge
 - **Outcome (1 sentence):** With a user-installed, logged-in, recent-enough `claude` CLI, "Claude Code (Anthropic)" sessions stream replies via the Claude Agent SDK, and every session records and shows its billing route ("Billed: Anthropic" / "Billed: Copilot plan").
-- **Why now / depends on:** Section 4.2, plus the billing-route requirement that the third mode needs. Step 1: read the SDK's types/docs. Depends on S-35.
+- **Why now / depends on:** Section 4.2, plus the billing badge, so it is always visible which plan a session uses. Starts from the S-00 notes; re-check the SDK's types if the version has changed since. Depends on S-35.
 - **Files (estimated, with path):** `src/providers/claude/claudeProvider.ts`, `src/providers/claude/claudeEventMapper.ts`, `src/providers/claude/claudeEventMapper.test.ts`, `src/providers/claude/availability.ts`, `src/providers/claude/availability.test.ts`, `src/providers/registry.ts`, `src/providers/types.ts`, `src/core/session/sessionFile.ts`, `src/core/session/sessionFile.test.ts`, `webview-ui/src/chat/ChatHeader.tsx`, `src/ui/tree/nodes/sessionNode.ts`, `esbuild.mjs`, `.vscodeignore`, `package.json`
 - **Migration:** yes — session `billing`.
 - **Acceptance criteria:**
@@ -666,11 +713,35 @@ No performance tests while building. The design must still hold up after **~1 ye
 - **Acceptance criteria:**
   1. Given an edit request, When `canUseTool` fires, Then the inline prompt shows and the edit runs only after Approve, with a pre-edit snapshot.
   2. Given a read of `context/ticket.md`, When requested, Then it is allowed.
-  3. Given a write into the vault, When requested, Then it is flagged and never auto-approved.
+  3. Given a write into the vault or a shell command that names a vault path, When requested, Then it is flagged and never auto-approved; a vault file copied through the shell anyway gets the vault-copy notice from S-24 at turn end.
   4. Given a stored `providerSessionId`, When reopened, Then the SDK resumes it; if unknown, the transcript replays; a changed `cwd` warns.
 - **Verification:** `npx vitest run src/providers/claude`; manual run; `npm run check`.
 - **Risk:** med/high.
 - **Self-check:** no — 6 files, ~500 lines.
+
+## S-42: Open a work item in VS Code's built-in Claude agent
+- **Outcome (1 sentence):** "Open in VS Code Claude Agent" starts a session in VS Code's built-in Claude agent seeded with the item's context and records a linked external stub session without a transcript.
+- **Why now / depends on:** The officially supported Copilot-billed escape hatch. Runs right after S-38; S-39–S-41 are parked. Depends on S-37 and, cross-lane, S-20.
+- **Files (estimated, with path):** `src/ui/features/externalAgent.ts`, `src/core/session/sessionFile.ts`, `src/core/session/sessionFile.test.ts`, `src/ui/tree/nodes/sessionNode.ts`, `package.json`
+- **Migration:** yes — session `kind: external`.
+- **Acceptance criteria:**
+  1. Given the Copilot Chat Claude agent enabled, When the command runs, Then it opens with the item's context as first prompt (or the context is on the clipboard and the agent view is open, with a notice).
+  2. Given the agent isn't available, When the menu renders, Then the command is hidden.
+  3. Given it ran, When the tree refreshes, Then an "external" session node says where the transcript lives.
+- **Verification:** `npx vitest run src/core/session`; manual check; `npm run check`.
+- **Risk:** med — unverified command IDs.
+- **Self-check:** no — 5 files, ~200 lines.
+
+---
+
+# Parked until after v1
+
+S-39–S-41 are not part of v1 and no lane schedules them. They are kept here unchanged so they can be picked up later. Two things must be true first:
+
+- Your org has confirmed the terms: driving a third-party agent harness through `vscode.lm` under GitHub's Copilot terms, and the Claude Agent SDK's license without an Anthropic account.
+- Using v1 shows that a Copilot SDK session with a Claude model (S-35/S-36) plus the built-in Claude agent (S-42) isn't enough.
+
+Cost to weigh then: three high-risk slices, and every tool step is one Copilot request.
 
 ## S-39: Claude Code on Copilot — proxy chat with fail-closed billing guard
 - **Outcome (1 sentence):** "Claude Code (Copilot plan)" sessions run the Claude Agent SDK against a loopback proxy that answers Anthropic `POST /v1/messages` streams with a Claude-family Copilot model via `vscode.lm`, and refuse to run unless every model call demonstrably goes through that proxy.
@@ -718,19 +789,6 @@ No performance tests while building. The design must still hold up after **~1 ye
 - **Risk:** med — exact `vscode.lm` error codes for quota and policy.
 - **Self-check:** no — 8 files, ~600 lines, 1 crossing.
 
-## S-42: Open a work item in VS Code's built-in Claude agent
-- **Outcome (1 sentence):** "Open in VS Code Claude Agent" starts a session in VS Code's built-in Claude agent seeded with the item's context and records a linked external stub session without a transcript.
-- **Why now / depends on:** The officially supported Copilot-billed escape hatch. Depends on S-37 and, cross-lane, S-20.
-- **Files (estimated, with path):** `src/ui/features/externalAgent.ts`, `src/core/session/sessionFile.ts`, `src/core/session/sessionFile.test.ts`, `src/ui/tree/nodes/sessionNode.ts`, `package.json`
-- **Migration:** yes — session `kind: external`.
-- **Acceptance criteria:**
-  1. Given the Copilot Chat Claude agent enabled, When the command runs, Then it opens with the item's context as first prompt (or the context is on the clipboard and the agent view is open, with a notice).
-  2. Given the agent isn't available, When the menu renders, Then the command is hidden.
-  3. Given it ran, When the tree refreshes, Then an "external" session node says where the transcript lives.
-- **Verification:** `npx vitest run src/core/session`; manual check; `npm run check`.
-- **Risk:** med — unverified command IDs.
-- **Self-check:** no — 5 files, ~200 lines.
-
 ---
 
 # Finish
@@ -761,22 +819,26 @@ No performance tests while building. The design must still hold up after **~1 ye
 
 ## Slices whose scope I'm unsure about
 
-- **S-19, S-22, S-39** are the largest (12–13 files, ~1,300 lines). If one runs long, split along its acceptance criteria (e.g. S-19: auto-title and move into a follow-up; S-39: guard into its own slice).
+- **S-19 and S-22** are the largest (12–13 files, ~1,300 lines). If one runs long, split along its acceptance criteria (e.g. S-19: auto-title and move into a follow-up).
 - **S-08**: label rename across items is a multi-file write without a transaction.
 - **S-11** shows the live dot only once S-21 (lane B) is merged.
 - **S-15** archives sessions; that part needs S-19 merged first.
 - **S-20** assumes a project without a repo can't start a session.
-- **S-24**: the vault-match rule (same content, or ≥ 10 identical lines) is my guess.
+- **S-24**: the vault-match rule (same content, or ≥ 10 identical lines) is my guess. The per-turn `git status` check reports a shell copy after it happened; it can't prevent it.
+- **S-03 / S-21 / S-31**: the heartbeat (10 s) and stale (30 s) times for the status and lock files are my guess.
+- **S-00 / S-35**: that the Copilot CLI offers Claude models on your plan is an assumption until S-00 has run.
 - **S-28** reads the Jira text from the clipboard, because VS Code input boxes are single-line.
 - **S-30** crosses a window reload ("open folder") via a pending-open handoff.
 - **S-26** only covers the explicit "Wrap Up"; closing a panel doesn't trigger a summary.
 - **S-36 / S-38**: writes an SDK reports only afterwards can be flagged but not blocked.
-- **S-40**: what `vscode.lm` can't carry is only partly known until real traffic.
+- **S-40** (parked): what `vscode.lm` can't carry is only partly known until real traffic.
 - **S-42** depends on unverified command IDs of VS Code's Claude agent.
-- **Terms (S-39–S-41)**: whether driving a third-party agent harness through `vscode.lm` fits GitHub's Copilot terms, and how the Claude Agent SDK's license applies without an Anthropic account, is for your org to confirm. It decides whether those slices ship, not how they're sliced.
+- **Terms (S-39–S-41, parked)**: whether driving a third-party agent harness through `vscode.lm` fits GitHub's Copilot terms, and how the Claude Agent SDK's license applies without an Anthropic account, is for your org to confirm. It decides whether those slices ship, not how they're sliced.
 
 ## The 3 highest-risk slices, and what you need to decide first
 
-1. **S-35 / S-36 — Copilot SDK.** Preview SDK. *Decided:* `git HEAD` diff fallback. *Open:* exact version pin at implementation time (my default).
-2. **S-39 / S-40 — Claude Code over the Copilot proxy.** AgentDesk owns the Anthropic ↔ `vscode.lm` translation, including tools; every tool step costs a Copilot request. *Decide:* confirm the terms with your org before S-39, and whether sessions should warn after N premium requests.
-3. **S-31 — Full-text search on WASM SQLite.** The library must ship FTS5 and file-backed storage and run in a worker. *Decide nothing now;* if no library fits, the fallback is MiniSearch in the worker with a smaller indexed corpus, and I'll ask before switching.
+1. **S-35 / S-36 — Copilot SDK.** Preview SDK. S-00 shows its real event stream before anything is built on it. *Decided:* `git HEAD` diff fallback. *Open:* exact version pin at implementation time (my default).
+2. **S-31 — Full-text search on SQLite.** Either `node:sqlite` works with FTS5 in the extension host (unverified), or a WASM library must ship FTS5 and file-backed storage and run in a worker. Either way a second window must be able to read while the first writes. *Decide nothing now;* if neither fits, the fallback is MiniSearch in the worker with a smaller indexed corpus, and I'll ask before switching.
+3. **S-21 — live status across windows.** New in v3 and not in the original spec: status files with heartbeats in global storage. *Decide nothing now;* if file watching in global storage proves unreliable on Windows, the fallback is polling that folder every 2 s.
+
+Parked, so no decision is needed before v1: **S-39 / S-40 — Claude Code over the Copilot proxy.** Before picking them up, confirm the terms with your org and decide whether sessions should warn after N premium requests.
