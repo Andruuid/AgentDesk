@@ -63,13 +63,54 @@ body {
   background: var(--vscode-badge-background);
 }
 
-.chat-model {
+.chat-model,
+.chat-provider-switch {
   font: inherit;
   font-size: 0.9em;
   color: var(--vscode-dropdown-foreground);
   background: var(--vscode-dropdown-background);
   border: 1px solid var(--vscode-dropdown-border, transparent);
   padding: 1px 4px;
+}
+
+.chat-header button.chat-favorite {
+  align-self: baseline;
+  font-size: 0.95em;
+  padding: 0 6px;
+  line-height: 1.3;
+}
+
+.chat-header button.chat-favorite.is-favorite {
+  color: var(--vscode-charts-yellow);
+}
+
+/* Reasoning effort slider */
+.chat-effort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.chat-effort input[type='range'] {
+  width: 90px;
+  accent-color: var(--vscode-button-background);
+}
+
+.chat-effort input[type='range']:disabled {
+  opacity: 0.5;
+}
+
+.chat-effort-value {
+  min-width: 4.5em;
+  color: var(--vscode-foreground);
+}
+
+.chat-effort-note {
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
 }
 
 .chat-header button.chat-make-default {

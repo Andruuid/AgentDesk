@@ -9,6 +9,10 @@ export type ProviderId = 'copilot' | 'claude-code' | 'echo';
 
 export type ToolKind = 'read' | 'edit' | 'shell' | 'search' | 'web' | 'mcp' | 'other';
 export type PermissionDecision = 'allow' | 'allowAlways' | 'deny';
+/** A reasoning effort level sent to a provider; "default" is expressed as undefined (send nothing). */
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export type AgentErrorCode = 'auth' | 'modelNotFound' | 'rateLimit' | 'billing' | 'network' | 'unknown';
 
 export type AgentEvent =
@@ -118,6 +122,12 @@ export interface AgentSession {
    */
   setModel?(model: string): void;
   /**
+   * Optional: the reasoning effort from the next message on; undefined =
+   * the provider's / model's default (nothing sent). Providers map a level
+   * the model lacks to the closest one it has, or send nothing.
+   */
+  setEffort?(effort: EffortLevel | undefined): void;
+  /**
    * Optional (S-24): the session's permission broker, so the chat can add
    * flaggers (vault-leak check). Providers that ask through a
    * PermissionBroker expose it here.
@@ -139,6 +149,12 @@ export interface ModelInfo {
   label: string;
   /** Model family (e.g. `gpt-4o`); a project's `defaultModel` may name it instead of the id. */
   family?: string;
+  /**
+   * Reasoning effort levels the model accepts (provider's own names, e.g.
+   * `low`, `medium`, `high`). `[]` = the model has none; undefined = unknown
+   * (the provider decides).
+   */
+  efforts?: readonly string[];
 }
 
 /** One earlier message handed to a provider on resume (S-19), oldest first. */
@@ -152,6 +168,8 @@ export interface StartSessionOptions {
   extraReadDirs: string[];
   systemContext: string;
   model?: string;
+  /** Reasoning effort to start with; undefined = the provider's default. */
+  effort?: EffortLevel;
   /**
    * Earlier turns from the saved transcript (resume, S-19). Providers that
    * keep no state of their own (vscode.lm) resend them; SDK providers that

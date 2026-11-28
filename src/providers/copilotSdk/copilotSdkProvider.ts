@@ -52,12 +52,14 @@ import type {
   AgentSession,
   AskOptions,
   Attachment,
+  EffortLevel,
   HistoryTurn,
   ModelInfo,
   PermissionDecision,
   SessionStatus,
   StartSessionOptions,
 } from '../types';
+import { mapEffort } from '../effort';
 import { AUTO_MODEL, CopilotEventMapper } from './eventMapper';
 import { decidePermission, toolKind, type SdkPermissionRequest } from './permissionPolicy';
 
@@ -90,6 +92,8 @@ export class CopilotSdkProvider implements AgentProvider {
   private sdk: Promise<Sdk> | undefined;
   private client: Promise<CopilotClient> | undefined;
   private reason: string | undefined;
+  /** Reasoning effort levels per model id, from the last `listModels` (`[]` = none). */
+  private readonly efforts = new Map<string, readonly string[]>();
   private disposed = false;
 
   constructor(private readonly o: CopilotSdkProviderOptions = {}) {
@@ -170,12 +174,24 @@ export class CopilotSdkProvider implements AgentProvider {
   async listModels(): Promise<ModelInfo[]> {
     const client = await this.started();
     const models: Model[] = await client.listModels();
+    const offered = models.filter((m) => m.id !== AUTO_MODEL && m.policy?.state !== 'disabled');
+    for (const m of offered) {
+      this.efforts.set(m.id, m.capabilities?.supports?.reasoningEffort ? (m.supportedReasoningEfforts ?? []) : []);
+    }
     return [
-      { id: AUTO_MODEL, label: 'Auto' },
-      ...models
-        .filter((m) => m.id !== AUTO_MODEL && m.policy?.state !== 'disabled')
-        .map((m) => ({ id: m.id, label: m.name || m.id })),
+      // Auto takes no effort: Copilot picks the model.
+      { id: AUTO_MODEL, label: 'Auto', efforts: [] },
+      ...offered.map((m) => ({ id: m.id, label: m.name || m.id, efforts: this.efforts.get(m.id) ?? [] })),
     ];
+  }
+
+  /**
+   * The SDK `reasoningEffort` for `model`: the mapped level when the model
+   * lists effort support, else nothing (Auto and unlisted models included).
+   */
+  private sdkEffort(model: string | undefined, effort: EffortLevel | undefined): string | undefined {
+    if (!model || model === AUTO_MODEL) return undefined;
+    return mapEffort(effort, this.efforts.get(model) ?? []);
   }
 
   startSession(opts: StartSessionOptions): Promise<AgentSession> {
@@ -195,6 +211,7 @@ export class CopilotSdkProvider implements AgentProvider {
     const ref: { wrapper?: CopilotSdkSession } = {};
     // Events sent while the session is created (session.start, the startup model) are kept for the wrapper.
     const early: SessionEvent[] = [];
+    const startEffort = this.sdkEffort(opts.model, opts.effort);
     const config = (history?: readonly HistoryTurn[]): ResumeSessionOptions => ({
       workingDirectory: opts.cwd,
       events: {
@@ -203,6 +220,7 @@ export class CopilotSdkProvider implements AgentProvider {
         onEvent: (e: SessionEvent) => (ref.wrapper ? ref.wrapper.onSdkEvent(e) : early.push(e)),
       },
       ...(opts.model && opts.model !== AUTO_MODEL ? { model: opts.model } : {}),
+      ...(startEffort ? { inference: { reasoningEffort: startEffort } } : {}),
       systemMessage: { mode: 'append', content: systemText(opts, history) },
       permissions: {
         mode: 'manual',
@@ -236,6 +254,7 @@ export class CopilotSdkProvider implements AgentProvider {
       opts.cwd,
       !!sessionId,
       notice,
+      { model: opts.model, effort: opts.effort, sdkEffort: (m, e) => this.sdkEffort(m, e) },
     );
     ref.wrapper = wrapper;
     for (const e of early) wrapper.onSdkEvent(e);
@@ -283,6 +302,11 @@ class CopilotSdkSession implements AgentSession {
   private turnEnd: (() => void) | undefined;
   private abortTimer: NodeJS.Timeout | undefined;
   private pendingModel: string | undefined;
+  /** The model picked for the session (`auto` included), and the effort. */
+  private model: string | undefined;
+  private effort: EffortLevel | undefined;
+  private effortChanged = false;
+  private readonly sdkEffort: (model: string | undefined, effort: EffortLevel | undefined) => string | undefined;
   private disposed = false;
 
   constructor(
@@ -292,7 +316,15 @@ class CopilotSdkSession implements AgentSession {
     private readonly cwd: string,
     resumed: boolean,
     private startNotice: string | undefined,
+    choice: {
+      model: string | undefined;
+      effort: EffortLevel | undefined;
+      sdkEffort: (model: string | undefined, effort: EffortLevel | undefined) => string | undefined;
+    },
   ) {
+    this.model = choice.model;
+    this.effort = choice.effort;
+    this.sdkEffort = choice.sdkEffort;
     this.mapper = new CopilotEventMapper(sessionId, resumed);
     this.providerSessionId = sdk.sessionId;
     this.permissions = new PermissionBroker({ emit: (e) => this.emitter.fire(e), idPrefix: sessionId });
@@ -320,8 +352,15 @@ class CopilotSdkSession implements AgentSession {
     this.fireAll(this.mapper.beginTurn());
     try {
       const model = this.pendingModel;
+      const effortChanged = this.effortChanged;
       this.pendingModel = undefined;
-      if (model) await this.sdk.setModel(model);
+      this.effortChanged = false;
+      // The effort goes with `setModel`; Auto takes none (Copilot picks the model).
+      const target = model ?? (effortChanged ? this.model : undefined);
+      if (target && (model || target !== AUTO_MODEL)) {
+        const reasoningEffort = this.sdkEffort(target, this.effort);
+        await this.sdk.setModel(target, reasoningEffort ? { reasoningEffort } : undefined);
+      }
       await this.sdk.send({ prompt: promptWithAttachments(prompt, attachments) });
     } catch (err) {
       this.fireAll(this.mapper.endTurn({ error: { message: errText(err) } }));
@@ -330,7 +369,14 @@ class CopilotSdkSession implements AgentSession {
   }
 
   setModel(model: string): void {
+    this.model = model;
     if (model !== this.mapper.currentModel) this.pendingModel = model;
+  }
+
+  setEffort(effort: EffortLevel | undefined): void {
+    if (effort === this.effort) return;
+    this.effort = effort;
+    this.effortChanged = true;
   }
 
   respond(requestId: string, decision: PermissionDecision): void {

@@ -66,6 +66,20 @@ Anthropic** ("(inferred)" for older sessions that predate the field). A
 session never changes its billing route: reopening it under a different
 route shows it read-only.
 
+**Switching provider, model and effort per session.** Until you send the
+first message, the chat header has a provider switch (Copilot / Claude Code;
+unavailable ones are greyed out with the reason): switching starts the
+session on the other provider in the same place. After the first message the
+provider is fixed. **AgentDesk: New Session with…** asks for the provider
+first. The model picker lists your favourite models first (★ next to it adds
+or removes the current model from `agentdesk.favoriteModels`); a new session
+starts with the project's `defaultModel`, else `agentdesk.defaultModels` for
+the provider, else the provider's default. The **Effort** slider (`default`,
+`low` … `max`) applies from the next message and is saved in the session
+(`effort`); it starts at `agentdesk.defaultReasoningEffort`. Models with fewer
+levels get the nearest one (a note says so); the VS Code language model
+fallback has no effort setting.
+
 #### GitHub Copilot (default): Copilot SDK
 
 - Needs a GitHub Copilot subscription and a GitHub sign-in that the Copilot
@@ -185,6 +199,7 @@ in the tree's context menus.
 | `agentdesk.pickActiveItem` | Pick Active Work Item | Picks the active work item from a list. |
 | `agentdesk.quickSwitch` | Switch to Work Item | Quick switcher: opens a work item's worktree or repo (checking out its branch) and its last session. |
 | `agentdesk.newSession` | New Session | Starts a chat in a work item or the Inbox. |
+| `agentdesk.newSessionWith` | New Session with… | Picks the provider (Copilot or Claude Code, with its billing), then starts a chat like New Session. |
 | `agentdesk.openSession` | Open Session | Opens a session's chat panel (asks which one from the palette). |
 | `agentdesk.renameSession` | Rename Session | Renames a session (stops auto-titles). |
 | `agentdesk.moveSession` | Move to Work Item… | Moves a session to another work item or the Inbox. |

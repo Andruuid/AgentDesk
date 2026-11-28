@@ -196,6 +196,16 @@ describe('session file format v1', () => {
       billing: 'anthropic',
     });
   });
+
+  it('round-trips the reasoning effort; files without it read as no effort', () => {
+    const d = doc([], { effort: 'xhigh' });
+    const text = serializeSessionFile(d);
+    expect(text).toMatch(/^effort: xhigh$/m);
+    const parsed = parseSessionFile(text).meta!;
+    expect(parsed.effort).toBe('xhigh');
+    expect(parsed.extra).toEqual({});
+    expect(parseSessionFile(serializeSessionFile(doc([]))).meta!.effort).toBeUndefined();
+  });
 });
 
 describe('billing (S-37)', () => {

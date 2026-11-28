@@ -11,13 +11,17 @@
 // S-25: a user message carries the names of its attached files
 // (`attachments`, shown as chips); `mentionResults` holds the latest
 // suggestions for the mention popup (MentionInput matches its requestId).
+// Provider switch (`providers`), favourites in `models`, reasoning effort
+// (`effort`; `effortPicked` shows a slider move at once).
 
 import type {
   BillingView,
   ChatHeaderInfo,
+  EffortChoice,
   HistoryItem,
   MentionItem,
   ModelOption,
+  ProviderChoiceView,
   StreamEvent,
   TouchedFileView,
   VaultCopyView,
@@ -99,6 +103,23 @@ export interface ChatState {
   mentionResults?: MentionResults;
   /** S-26 Wrap Up button; undefined until the host sent it (no button). */
   wrapUp?: { available: boolean; running: boolean };
+  /** Provider switch; undefined until the host sent it (label only). */
+  providers?: ProvidersState;
+  /** Reasoning effort slider; undefined until the host sent it (no slider). */
+  effort?: EffortState;
+}
+
+export interface ProvidersState {
+  current: string;
+  choices: ProviderChoiceView[];
+  locked: boolean;
+}
+
+export interface EffortState {
+  effort: EffortChoice;
+  available: boolean;
+  reason?: string;
+  note?: string;
 }
 
 export interface ModelsState {
@@ -106,6 +127,8 @@ export interface ModelsState {
   current?: string;
   projectDefault?: string;
   canSetDefault: boolean;
+  /** Favourite model ids, in the user's order; undefined = no ★ toggle. */
+  favorites?: string[];
 }
 
 export type ChatAction =
@@ -129,7 +152,12 @@ export type ChatAction =
       current?: string;
       projectDefault?: string;
       canSetDefault: boolean;
+      favorites?: string[];
     }
+  | ({ type: 'providers' } & ProvidersState)
+  | ({ type: 'effort' } & EffortState)
+  /** The user moved the effort slider; shown at once, the host confirms with `effort`. */
+  | { type: 'effortPicked'; effort: EffortChoice }
   /** The user picked a model; shown at once, the host confirms with `models`. */
   | { type: 'modelPicked'; model: string }
   | { type: 'filesTouched'; files: TouchedFileView[] }
@@ -194,8 +222,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           canSetDefault: action.canSetDefault,
           ...(action.current ? { current: action.current } : {}),
           ...(action.projectDefault ? { projectDefault: action.projectDefault } : {}),
+          ...(action.favorites ? { favorites: action.favorites } : {}),
         },
       };
+    case 'providers':
+      return { ...state, providers: { current: action.current, choices: action.choices, locked: action.locked } };
+    case 'effort': {
+      const { type: _type, ...effort } = action;
+      return { ...state, effort };
+    }
+    case 'effortPicked':
+      return state.effort ? { ...state, effort: { ...state.effort, effort: action.effort } } : state;
     case 'modelPicked':
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
     case 'filesTouched':

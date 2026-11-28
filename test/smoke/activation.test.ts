@@ -22,6 +22,7 @@ describe('AgentDesk activation', () => {
     assert.ok(commands.includes('agentdesk.newProject'), 'agentdesk.newProject is not registered');
     assert.ok(commands.includes('agentdesk.refreshTree'), 'agentdesk.refreshTree is not registered');
     assert.ok(commands.includes('agentdesk.newSession'), 'agentdesk.newSession is not registered');
+    assert.ok(commands.includes('agentdesk.newSessionWith'), 'agentdesk.newSessionWith is not registered');
     for (const id of [
       'agentdesk.newItem',
       'agentdesk.renameItem',

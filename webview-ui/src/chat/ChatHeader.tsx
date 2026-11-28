@@ -6,10 +6,19 @@
 // handoff.md), shown when the provider can summarize. S-37: a billing
 // badge, "Billed: Anthropic" / "Billed: Copilot plan" ("(inferred)" for
 // older sessions whose route was guessed from their provider).
+// Provider switch (before the first message; then label + badge only),
+// favourites first in the model picker with a ★ toggle, and the reasoning
+// effort slider (default … max, applies from the next message).
 
 import { useEffect, useState } from 'react';
-import type { BillingView, ChatHeaderInfo } from '../../../src/shared/protocol/chat';
-import type { ModelsState } from './chatReducer';
+import {
+  type BillingView,
+  type ChatHeaderInfo,
+  EFFORT_CHOICES,
+  type EffortChoice,
+  type ModelOption,
+} from '../../../src/shared/protocol/chat';
+import type { EffortState, ModelsState, ProvidersState } from './chatReducer';
 
 type ThemeKind = 'light' | 'dark' | 'highContrast' | 'highContrastLight';
 
@@ -46,6 +55,72 @@ export interface ChatHeaderProps {
   /** S-26; undefined = no Wrap Up button. */
   wrapUp?: { available: boolean; running: boolean };
   onWrapUp?(): void;
+  /** Provider switch; undefined = label only. */
+  providers?: ProvidersState;
+  onPickProvider?(provider: 'copilot' | 'claude-code'): void;
+  onToggleFavorite?(model: string): void;
+  /** Effort slider; undefined = none. */
+  effort?: EffortState;
+  onPickEffort?(effort: EffortChoice): void;
+}
+
+const ROUTE_NAME = { copilot: 'Copilot plan', anthropic: 'Anthropic' } as const;
+
+/** Favourites first (`Favourites` group), then the rest (`All models`); one flat list without favourites. */
+function ModelOptions({ models }: { models: ModelsState }) {
+  const fav = new Set(models.favorites ?? []);
+  const option = (m: ModelOption) => (
+    <option key={m.id} value={m.id}>
+      {m.label}
+      {m.id === models.projectDefault ? ' (project default)' : ''}
+    </option>
+  );
+  const favorites = (models.favorites ?? [])
+    .map((id) => models.options.find((m) => m.id === id))
+    .filter((m): m is ModelOption => !!m);
+  if (!favorites.length) return <>{models.options.map(option)}</>;
+  return (
+    <>
+      <optgroup label="Favourites">{favorites.map(option)}</optgroup>
+      <optgroup label="All models">{models.options.filter((m) => !fav.has(m.id)).map(option)}</optgroup>
+    </>
+  );
+}
+
+function EffortSlider({ effort, onPick }: { effort: EffortState; onPick?(e: EffortChoice): void }) {
+  const index = Math.max(0, EFFORT_CHOICES.indexOf(effort.effort));
+  const title = effort.available
+    ? 'Reasoning effort: how much the model thinks. Applies from the next message.'
+    : effort.reason;
+  return (
+    <>
+      <label className="chat-effort" title={title}>
+        <span className="chat-effort-label">Effort</span>
+        <input
+          type="range"
+          min={0}
+          max={EFFORT_CHOICES.length - 1}
+          step={1}
+          value={index}
+          disabled={!effort.available}
+          aria-label="Reasoning effort"
+          aria-valuetext={effort.effort}
+          onChange={(e) => {
+            const next = EFFORT_CHOICES[Number(e.target.value)];
+            if (next && next !== effort.effort) onPick?.(next);
+          }}
+        />
+        <span className="chat-effort-value" data-testid="effort-value">
+          {effort.effort}
+        </span>
+      </label>
+      {effort.note && effort.available && (
+        <span className="chat-effort-note" data-testid="effort-note">
+          {effort.note}
+        </span>
+      )}
+    </>
+  );
 }
 
 export function billingText(b: BillingView): string {
@@ -73,6 +148,10 @@ export function ChatHeader(p: ChatHeaderProps) {
   const current = models?.current;
   const currentLabel = models?.options.find((m) => m.id === current)?.label ?? current;
   const showMakeDefault = !!models?.canSetDefault && !!current && !p.readOnly && models.projectDefault !== current;
+  const providers = p.providers;
+  const canSwitch = !!providers && !providers.locked && providers.choices.length > 1 && !p.readOnly;
+  const isFavorite = !!current && !!models?.favorites?.includes(current);
+  const showFavorite = !!models?.favorites && !!current && models.options.length > 0 && !p.readOnly;
 
   return (
     <header
@@ -98,7 +177,28 @@ export function ChatHeader(p: ChatHeaderProps) {
       )}
       <div className="chat-header-row">
         <span className="chat-title">{p.title ?? 'New session'}</span>
-        {p.providerLabel && <span className="chat-provider">{p.providerLabel}</span>}
+        {canSwitch ? (
+          <select
+            className="chat-provider-switch"
+            aria-label="Provider"
+            title="Choose the provider before the first message; it is fixed afterwards"
+            value={providers.current}
+            onChange={(e) => {
+              const id = e.target.value;
+              if ((id === 'copilot' || id === 'claude-code') && id !== providers.current) p.onPickProvider?.(id);
+            }}
+          >
+            {providers.choices.map((c) => (
+              <option key={c.id} value={c.id} disabled={!c.available} title={c.reason}>
+                {c.label}
+                {c.billing ? ` · ${ROUTE_NAME[c.billing]}` : ''}
+                {c.available ? '' : ' (not available)'}
+              </option>
+            ))}
+          </select>
+        ) : (
+          p.providerLabel && <span className="chat-provider">{p.providerLabel}</span>
+        )}
         {p.billing && <BillingBadge billing={p.billing} />}
         {models && models.options.length > 0 && !p.readOnly ? (
           <select
@@ -108,16 +208,24 @@ export function ChatHeader(p: ChatHeaderProps) {
             onChange={(e) => e.target.value && p.onPickModel(e.target.value)}
           >
             {!current && <option value="">Default model</option>}
-            {models.options.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-                {m.id === models.projectDefault ? ' (project default)' : ''}
-              </option>
-            ))}
+            <ModelOptions models={models} />
           </select>
         ) : (
           currentLabel && <span className="chat-provider chat-model-label">{currentLabel}</span>
         )}
+        {showFavorite && (
+          <button
+            type="button"
+            className={`secondary chat-favorite${isFavorite ? ' is-favorite' : ''}`}
+            aria-pressed={isFavorite}
+            aria-label={isFavorite ? 'Remove from favourite models' : 'Add to favourite models'}
+            title={isFavorite ? 'Remove from favourite models' : 'Add to favourite models (listed first)'}
+            onClick={() => current && p.onToggleFavorite?.(current)}
+          >
+            {isFavorite ? '★' : '☆'}
+          </button>
+        )}
+        {p.effort && !p.readOnly && <EffortSlider effort={p.effort} onPick={p.onPickEffort} />}
         {showMakeDefault && (
           <button
             type="button"

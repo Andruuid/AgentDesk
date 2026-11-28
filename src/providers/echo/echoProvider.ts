@@ -58,6 +58,9 @@ class EchoSession implements AgentSession {
     private readonly delayMs: number,
   ) {}
 
+  /** Test double: accepts the effort and ignores it. */
+  setEffort(): void {}
+
   async send(prompt: string): Promise<void> {
     if (this.running) throw new Error('A turn is already running.');
     this.running = true;

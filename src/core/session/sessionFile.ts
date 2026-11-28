@@ -23,6 +23,8 @@
 //   billing: copilot      (S-37: copilot | anthropic, from the provider at creation)
 //   (optional: providerSessionId — the SDK's own session id, written by S-36
 //   once known, resumed on reopen; unknown keys are kept)
+//   (optional: effort — the reasoning effort picked in the chat header,
+//   low | medium | high | xhigh | max; absent = the provider's default)
 //
 // S-37 `billing`: who pays for the session (`copilot` = the Copilot plan,
 // `anthropic` = the user's Anthropic account through Claude Code). Written
@@ -167,6 +169,8 @@ export interface SessionMeta {
   providerSessionId?: string;
   /** `copilot` | `anthropic` (S-37); absent in older files (see `sessionBilling`). */
   billing?: string;
+  /** Reasoning effort picked in the chat header (`low` … `max`); absent = provider default. */
+  effort?: string;
   /** S-42: `external` for a stub of a session in another agent; absent = `chat` (see `sessionKind`). */
   kind?: string;
   /** S-42: which external agent holds the transcript (`vscode-claude`). */
@@ -220,6 +224,7 @@ const KNOWN_KEYS = [
   'summary',
   'providerSessionId',
   'billing',
+  'effort',
   'kind',
   'externalAgent',
   'externalNote',
@@ -241,6 +246,7 @@ const metaSchema = z
     summary: optionalText,
     providerSessionId: optionalText,
     billing: optionalText,
+    effort: optionalText,
     kind: optionalText,
     externalAgent: optionalText,
     externalNote: optionalText,
@@ -361,6 +367,7 @@ export function parseSessionHead(textIn: string): ParsedSessionHead {
   if (d.summary) meta.summary = d.summary;
   if (d.providerSessionId) meta.providerSessionId = d.providerSessionId;
   if (d.billing) meta.billing = d.billing;
+  if (d.effort?.trim()) meta.effort = d.effort.trim();
   if (d.kind?.trim()) meta.kind = d.kind.trim();
   if (d.externalAgent) meta.externalAgent = d.externalAgent;
   if (d.externalNote) meta.externalNote = d.externalNote;
@@ -384,6 +391,7 @@ function serializeMeta(meta: SessionMeta): string {
   };
   if (meta.providerSessionId) fm.providerSessionId = meta.providerSessionId;
   if (meta.billing) fm.billing = meta.billing;
+  if (meta.effort) fm.effort = meta.effort;
   if (meta.kind) fm.kind = meta.kind;
   if (meta.externalAgent) fm.externalAgent = meta.externalAgent;
   if (meta.externalNote) fm.externalNote = meta.externalNote;
