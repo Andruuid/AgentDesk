@@ -79,7 +79,10 @@ export interface DetectorOptions {
 
 /** Text with line endings ignored: LF only, no BOM, no trailing newlines. */
 export function normalizeText(text: string): string {
-  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n+$/, '');
 }
 
 /** Hash of the whole normalized text; undefined when it is too short to fingerprint. */

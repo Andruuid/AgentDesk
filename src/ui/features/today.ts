@@ -79,7 +79,12 @@ async function todayGroups(ctx: FeatureContext): Promise<AgentDeskNode[]> {
   const projectName = (slug: string): string => c.project(slug)?.name ?? slug;
   const out: AgentDeskNode[] = [];
   if (groups.live.length) {
-    out.push(new TodayGroupNode('live', groups.live.map((l) => new TodaySessionNode(l, itemName(l.itemId)))));
+    out.push(
+      new TodayGroupNode(
+        'live',
+        groups.live.map((l) => new TodaySessionNode(l, itemName(l.itemId))),
+      ),
+    );
   }
   for (const kind of ['recent', 'stale'] as const) {
     const list = groups[kind];

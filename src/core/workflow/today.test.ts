@@ -9,7 +9,12 @@ const NOW = Date.parse('2026-11-28T09:00:00.000Z');
 const phases = defaultPhases();
 const ago = (days: number): string => new Date(NOW - days * DAY_MS).toISOString();
 
-function item(folder: string, phase: string, updatedDaysAgo: number | undefined, extra: Partial<ItemEntry> = {}): ItemEntry {
+function item(
+  folder: string,
+  phase: string,
+  updatedDaysAgo: number | undefined,
+  extra: Partial<ItemEntry> = {},
+): ItemEntry {
   return {
     id: `shop/${folder}`,
     projectSlug: 'shop',
@@ -57,7 +62,14 @@ function live(sessionId: string, status: LiveEntry['status'], extra: Partial<Liv
   return { sessionId, status, folder: 'shop', pid: 1, local: true, ...extra };
 }
 
-const input = (over: Partial<TodayInput>): TodayInput => ({ items: [], sessions: [], live: [], phases, now: NOW, ...over });
+const input = (over: Partial<TodayInput>): TodayInput => ({
+  items: [],
+  sessions: [],
+  live: [],
+  phases,
+  now: NOW,
+  ...over,
+});
 
 describe('buildToday', () => {
   it('lists running and needs-input sessions from all windows, needs-input first', () => {
@@ -87,7 +99,12 @@ describe('buildToday', () => {
   });
 
   it('marks Review idle 8 days as stale, not New idle 30 days; oldest first', () => {
-    const items = [item('rev', 'Review', 8), item('new', 'New', 30), item('impl', 'implementation', 12), item('six', 'Review', 6)];
+    const items = [
+      item('rev', 'Review', 8),
+      item('new', 'New', 30),
+      item('impl', 'implementation', 12),
+      item('six', 'Review', 6),
+    ];
     const got = buildToday(input({ items }));
     expect(got.stale.map((s) => s.item.folder)).toEqual(['impl', 'rev']);
   });

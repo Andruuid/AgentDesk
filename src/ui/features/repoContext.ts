@@ -57,7 +57,9 @@ async function candidateRepos(ctx: FeatureContext): Promise<string[]> {
   const item = ctx.activeItem.get();
   const project = item ? ctx.catalog.project(item.projectSlug) : undefined;
   dirs.push(...(project?.project?.repos ?? []));
-  dirs.push(...(vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath));
+  dirs.push(
+    ...(vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath),
+  );
 
   const tops = await Promise.all(dirs.map((d) => repoTopLevel(runGit, d)));
   const seen = new Set<string>();

@@ -196,7 +196,9 @@ describe('IndexUpdater', () => {
   it('re-indexes a project’s items when its name changes', async () => {
     await updater.full(root);
     await fs.writeFile(path.join(root, 'projects', 'shop', 'project.md'), '---\nname: Storefront\n---\n');
-    const plan = await updater.changes(root, [{ path: path.join(root, 'projects', 'shop', 'project.md'), kind: 'changed' }]);
+    const plan = await updater.changes(root, [
+      { path: path.join(root, 'projects', 'shop', 'project.md'), kind: 'changed' },
+    ]);
     expect(plan?.read).toHaveLength(1);
     expect(search('storefront').map((h) => h.type)).toEqual(['item']);
   });

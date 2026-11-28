@@ -120,7 +120,11 @@ describe('itemDocument / contextDocument / projectDocument', () => {
     expect(contextTextKind('a/ticket.MD', 10)).toBe('text');
     expect(contextTextKind('a/spec.pdf', 10)).toBe('pdf');
     expect(contextTextKind('a/huge.txt', 1e9)).toBe('none');
-    const doc = contextDocument({ file: 'f', itemId: 'i', name: 'sub/ticket.md', archived: true, mtime: 0 }, 'text', 'hi');
+    const doc = contextDocument(
+      { file: 'f', itemId: 'i', name: 'sub/ticket.md', archived: true, mtime: 0 },
+      'text',
+      'hi',
+    );
     expect(doc.rows.map((r) => r.kind)).toEqual(['title', 'context']);
     expect(doc.updated).toBe('1970-01-01T00:00:00.000Z');
   });

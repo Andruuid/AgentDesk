@@ -60,7 +60,12 @@ export const execNoShell: Exec = (file, args) =>
     execFile(
       file,
       [...args],
-      { windowsHide: true, timeout: EXEC_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
+      {
+        windowsHide: true,
+        timeout: EXEC_TIMEOUT_MS,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, ...CLAUDE_QUIET_ENV },
+      },
       (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') {
           resolve({ code: null, stdout: String(stdout), stderr: String(stderr), error: err.message });
@@ -107,6 +112,16 @@ export function candidatePaths(deps: AvailabilityDeps = {}): string[] {
     return true;
   });
 }
+
+/**
+ * Env vars for every `claude` process AgentDesk starts (availability probes and
+ * sessions): no telemetry, no error reports, no other non-essential traffic.
+ */
+export const CLAUDE_QUIET_ENV: Readonly<Record<string, string>> = {
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+};
 
 /** `2.1.273 (Claude Code)` -> `2.1.273`. */
 export function parseVersion(text: string): string | undefined {

@@ -58,7 +58,7 @@ import type {
   SessionStatus,
   StartSessionOptions,
 } from '../types';
-import { checkClaudeCli, type AvailabilityDeps, type ClaudeCliStatus } from './availability';
+import { CLAUDE_QUIET_ENV, checkClaudeCli, type AvailabilityDeps, type ClaudeCliStatus } from './availability';
 import { ClaudeEventMapper, type ClaudeSdkMessage } from './claudeEventMapper';
 import { decideClaudeTool } from './claudePermissionPolicy';
 import { isUnknownSession, planResume, REPLAYED_NOTICE, type GetSessionInfo, type ResumeNotice } from './claudeResume';
@@ -464,8 +464,7 @@ export class ClaudeCodeSession implements AgentSession {
       env: {
         ...process.env,
         CLAUDE_AGENT_SDK_CLIENT_APP: 'agentdesk',
-        DISABLE_TELEMETRY: '1',
-        DISABLE_ERROR_REPORTING: '1',
+        ...CLAUDE_QUIET_ENV,
       },
       stderr: (data) => {
         this.stderr.push(data);
