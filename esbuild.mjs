@@ -16,7 +16,10 @@ const options = {
   format: 'cjs',
   platform: 'node',
   target: 'node20',
-  external: ['vscode', 'node:sqlite'],
+  // S-35: the Copilot SDK finds its per-platform runtime package
+  // (@microsoft/copilot-sdk-<platform>) next to itself in node_modules, so it
+  // is loaded from there at runtime, not bundled (.vscodeignore ships it).
+  external: ['vscode', 'node:sqlite', '@microsoft/copilot-sdk'],
   sourcemap: !production,
   minify: production,
   logLevel: 'warning',

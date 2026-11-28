@@ -1,0 +1,384 @@
+// Copilot through the Copilot SDK (S-35): `@microsoft/copilot-sdk` 2.0.4,
+// exact pin. The SDK ships the Copilot runtime in a per-platform package
+// (`@microsoft/copilot-sdk-<platform>`), so no Copilot CLI install is
+// needed; it signs in with the user's stored Copilot login or the `gh` CLI.
+//
+// - The SDK is loaded lazily (first New Session), never at activation, and
+//   is not bundled: esbuild keeps it external and the .vsix ships it in
+//   node_modules (see .vscodeignore).
+// - One runtime per window: a child process over stdio
+//   (`RuntimeConnection.forSpawnedStdio`), not the in-process FFI host, so a
+//   runtime crash can't take the extension host down. `dispose` stops it
+//   (`stop()`, then `forceStop()` after 5 s); the child also exits by itself
+//   when the extension host dies (its stdin closes).
+// - Available = the runtime starts and `getAuthStatus()` says signed in,
+//   within 3 s; otherwise the registry falls back to vscode.lm and shows
+//   `unavailableReason()` (with the login command when not signed in).
+// - Telemetry is off (`COPILOT_TELEMETRY_DISABLED`, `telemetryEnabled: false`).
+// - Until S-36, tool permissions are decided by permissionPolicy.ts: reads
+//   inside the session folders are approved, everything else is rejected.
+// - Resume: the SDK's own session when it knows the id; otherwise (e.g. a
+//   session started on vscode.lm) a new SDK session gets the saved turns as
+//   context, with a notice. S-36 records `providerSessionId`.
+// - `ask` (auto-titles, wrap-up) is delegated to vscode.lm when given, so
+//   it costs no SDK session.
+
+import * as os from 'node:os';
+import type * as SdkModule from '@microsoft/copilot-sdk';
+import type {
+  CopilotClient,
+  CopilotSession,
+  Model,
+  PermissionRequest,
+  PermissionRequestResult,
+  ResumeSessionOptions,
+  SessionEvent,
+} from '@microsoft/copilot-sdk';
+import { PathPolicy } from '../../core/agent/pathPolicy';
+import { promptWithAttachments } from '../../core/context/attachments';
+import { Emitter } from '../emitter';
+import type {
+  AgentEvent,
+  AgentProvider,
+  AgentSession,
+  AskOptions,
+  Attachment,
+  HistoryTurn,
+  ModelInfo,
+  PermissionDecision,
+  SessionStatus,
+  StartSessionOptions,
+} from '../types';
+import { AUTO_MODEL, CopilotEventMapper } from './eventMapper';
+import { decidePermission, type SdkPermissionRequest } from './permissionPolicy';
+
+type Sdk = typeof SdkModule;
+
+export const AVAILABILITY_TIMEOUT_MS = 3000;
+const STOP_TIMEOUT_MS = 5000;
+const ABORT_TIMEOUT_MS = 5000;
+export const LOGIN_HINT =
+  'Sign in with `gh auth login` (GitHub CLI) or `copilot login` (Copilot CLI) in a terminal, then start a new session.';
+
+export interface ProviderLog {
+  info(message: string): void;
+  warn(message: string): void;
+}
+
+export interface CopilotSdkProviderOptions {
+  log?: ProviderLog;
+  /** One-shot requests (auto-titles, wrap-up); without it the provider has no `ask`. */
+  ask?: (prompt: string, opts?: AskOptions) => Promise<string>;
+  /** Loads the SDK module (tests pass a fake). */
+  load?: () => Promise<Sdk>;
+}
+
+export class CopilotSdkProvider implements AgentProvider {
+  readonly id = 'copilot' as const;
+  readonly label = 'Copilot (SDK)';
+  readonly ask?: (prompt: string, opts?: AskOptions) => Promise<string>;
+  private readonly load: () => Promise<Sdk>;
+  private sdk: Promise<Sdk> | undefined;
+  private client: Promise<CopilotClient> | undefined;
+  private reason: string | undefined;
+  private disposed = false;
+
+  constructor(private readonly o: CopilotSdkProviderOptions = {}) {
+    this.load = o.load ?? loadSdk;
+    if (o.ask) this.ask = o.ask;
+  }
+
+  async isAvailable(): Promise<boolean> {
+    if (this.disposed) return false;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), AVAILABILITY_TIMEOUT_MS);
+    });
+    try {
+      const r = await Promise.race([this.check(), timeout]);
+      if (r === 'timeout') {
+        // The start goes on in the background; a later session may get it.
+        this.reason = `The Copilot SDK did not start within ${AVAILABILITY_TIMEOUT_MS / 1000} s.`;
+        return false;
+      }
+      return r;
+    } catch (err) {
+      this.reason = `The Copilot SDK could not start: ${errText(err)}`;
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  unavailableReason(): string | undefined {
+    return this.reason;
+  }
+
+  private async check(): Promise<boolean> {
+    const client = await this.started();
+    const auth = await client.getAuthStatus();
+    if (!auth.isAuthenticated) {
+      const status = auth.statusMessage ? ` (${auth.statusMessage})` : '';
+      this.reason = `Copilot (SDK) is not signed in to GitHub${status}. ${LOGIN_HINT}`;
+      return false;
+    }
+    this.reason = undefined;
+    return true;
+  }
+
+  /** The started client; a failed start is forgotten so the next call retries. */
+  private started(): Promise<CopilotClient> {
+    if (!this.client) {
+      const p = (async () => {
+        const sdk = await this.module();
+        const client = new sdk.CopilotClient({
+          mode: 'coding-agent',
+          runtime: sdk.RuntimeConnection.forSpawnedStdio({
+            workingDirectory: os.homedir(),
+            env: { ...process.env, COPILOT_TELEMETRY_DISABLED: 'true' },
+          }),
+          observability: { logLevel: 'warning' },
+        });
+        await client.start();
+        this.o.log?.info('Copilot SDK runtime started.');
+        return client;
+      })();
+      this.client = p;
+      p.catch(() => {
+        if (this.client === p) this.client = undefined;
+      });
+    }
+    return this.client;
+  }
+
+  private module(): Promise<Sdk> {
+    this.sdk ??= this.load();
+    this.sdk.catch(() => (this.sdk = undefined));
+    return this.sdk;
+  }
+
+  /** `auto` (Copilot picks) first, then what the plan offers; policy-disabled models are left out. */
+  async listModels(): Promise<ModelInfo[]> {
+    const client = await this.started();
+    const models: Model[] = await client.listModels();
+    return [
+      { id: AUTO_MODEL, label: 'Auto' },
+      ...models
+        .filter((m) => m.id !== AUTO_MODEL && m.policy?.state !== 'disabled')
+        .map((m) => ({ id: m.id, label: m.name || m.id })),
+    ];
+  }
+
+  startSession(opts: StartSessionOptions): Promise<AgentSession> {
+    return this.open(opts);
+  }
+
+  resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession> {
+    return this.open(opts, sessionId);
+  }
+
+  private async open(opts: StartSessionOptions, resumeId?: string): Promise<AgentSession> {
+    if (this.disposed) throw new Error('The Copilot SDK provider was shut down.');
+    const client = await this.started();
+    const policy = new PathPolicy({ readRoots: [opts.cwd, ...opts.extraReadDirs], writeRoots: [opts.cwd] });
+    const ref: { wrapper?: CopilotSdkSession } = {};
+    // Events sent while the session is created (session.start, the startup model) are kept for the wrapper.
+    const early: SessionEvent[] = [];
+    const config = (history?: readonly HistoryTurn[]): ResumeSessionOptions => ({
+      workingDirectory: opts.cwd,
+      events: {
+        streaming: true,
+        includeSubAgentStreamingEvents: false,
+        onEvent: (e: SessionEvent) => (ref.wrapper ? ref.wrapper.onSdkEvent(e) : early.push(e)),
+      },
+      ...(opts.model && opts.model !== AUTO_MODEL ? { model: opts.model } : {}),
+      systemMessage: { mode: 'append', content: systemText(opts, history) },
+      permissions: {
+        mode: 'manual',
+        onRequest: (req: PermissionRequest) =>
+          ref.wrapper ? ref.wrapper.onPermission(req) : { kind: 'reject', feedback: 'The session is not ready yet.' },
+      },
+      github: { telemetryEnabled: false },
+    });
+    let session: CopilotSession;
+    let notice: string | undefined;
+    if (resumeId) {
+      try {
+        session = await client.resumeSession(resumeId, config());
+      } catch (err) {
+        this.o.log?.info(
+          `Copilot SDK has no session ${resumeId} (${errText(err)}); starting one with the saved turns.`,
+        );
+        session = await client.createSession(config(opts.history));
+        if (opts.history?.length) {
+          notice =
+            'Copilot (SDK) did not know this session, so the saved conversation was given to a new one as context.';
+        }
+      }
+    } else {
+      session = await client.createSession(config());
+    }
+    const wrapper = new CopilotSdkSession(resumeId ?? session.sessionId, session, policy, !!resumeId, notice);
+    ref.wrapper = wrapper;
+    for (const e of early) wrapper.onSdkEvent(e);
+    return wrapper;
+  }
+
+  /** Stops the runtime process (deactivation). */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    const pending = this.client;
+    this.client = undefined;
+    if (!pending) return;
+    let client: CopilotClient;
+    try {
+      client = await pending;
+    } catch {
+      return;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const stopped = await Promise.race([
+      client.stop().then(
+        () => true,
+        () => false,
+      ),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), STOP_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (!stopped) await client.forceStop().catch(() => undefined);
+  }
+}
+
+class CopilotSdkSession implements AgentSession {
+  private readonly emitter = new Emitter<AgentEvent>();
+  readonly events = this.emitter.event;
+  private readonly mapper: CopilotEventMapper;
+  private _status: SessionStatus = 'idle';
+  private turn = 0;
+  private requests = 0;
+  private turnEnd: (() => void) | undefined;
+  private abortTimer: NodeJS.Timeout | undefined;
+  private pendingModel: string | undefined;
+  private disposed = false;
+
+  constructor(
+    readonly sessionId: string,
+    private readonly sdk: CopilotSession,
+    private readonly policy: PathPolicy,
+    resumed: boolean,
+    private startNotice: string | undefined,
+  ) {
+    this.mapper = new CopilotEventMapper(sessionId, resumed);
+  }
+
+  /** Every SDK event of this session (registered through `events.onEvent` at creation). */
+  onSdkEvent(e: SessionEvent): void {
+    if (this.disposed) return;
+    this.fireAll(this.mapper.map(e));
+  }
+
+  get status(): SessionStatus {
+    return this._status;
+  }
+
+  async send(prompt: string, attachments?: readonly Attachment[]): Promise<void> {
+    if (this.mapper.turnRunning) throw new Error('A turn is already running.');
+    const done = new Promise<void>((resolve) => (this.turnEnd = resolve));
+    this._status = 'running';
+    this.emitter.fire({ type: 'turnStart', turnId: `${this.sessionId}:${++this.turn}` });
+    if (this.startNotice) {
+      this.emitter.fire({ type: 'notice', level: 'info', code: 'replayed', text: this.startNotice });
+      this.startNotice = undefined;
+    }
+    this.fireAll(this.mapper.beginTurn());
+    try {
+      const model = this.pendingModel;
+      this.pendingModel = undefined;
+      if (model) await this.sdk.setModel(model);
+      await this.sdk.send({ prompt: promptWithAttachments(prompt, attachments) });
+    } catch (err) {
+      this.fireAll(this.mapper.endTurn({ error: { message: errText(err) } }));
+    }
+    return done;
+  }
+
+  setModel(model: string): void {
+    if (model !== this.mapper.currentModel) this.pendingModel = model;
+  }
+
+  /** S-35: decided by rule, no prompt (S-36 adds prompts), so there is nothing to answer. */
+  respond(_requestId: string, _decision: PermissionDecision): void {}
+
+  async onPermission(req: PermissionRequest): Promise<PermissionRequestResult> {
+    const requestId = `${this.sessionId}:p${++this.requests}`;
+    const { result, event } = await decidePermission(req as SdkPermissionRequest, this.policy, requestId);
+    this.emitter.fire(event);
+    return result;
+  }
+
+  async abort(): Promise<void> {
+    if (!this.mapper.turnRunning) return;
+    try {
+      await this.sdk.abort();
+    } catch {
+      // The turn is ended below if the SDK does not report it.
+    }
+    clearTimeout(this.abortTimer);
+    this.abortTimer = setTimeout(() => this.fireAll(this.mapper.endTurn({ aborted: true })), ABORT_TIMEOUT_MS);
+  }
+
+  async dispose(): Promise<void> {
+    clearTimeout(this.abortTimer);
+    if (this.mapper.turnRunning) await this.sdk.abort().catch(() => undefined);
+    this.disposed = true;
+    await this.sdk.disconnect().catch(() => undefined);
+    this.turnEnd?.();
+    this.emitter.dispose();
+  }
+
+  private fireAll(events: readonly AgentEvent[]): void {
+    for (const e of events) {
+      if (e.type === 'done' || e.type === 'error') {
+        clearTimeout(this.abortTimer);
+        this._status = e.type === 'error' ? 'error' : 'idle';
+      }
+      this.emitter.fire(e);
+      if (e.type === 'done' || e.type === 'error') {
+        const end = this.turnEnd;
+        this.turnEnd = undefined;
+        end?.();
+      }
+    }
+  }
+}
+
+/** The appended system message: AgentDesk's context, the read-only rule, and (replay) the saved turns. */
+function systemText(opts: StartSessionOptions, history?: readonly HistoryTurn[]): string {
+  const extra = opts.extraReadDirs.length
+    ? ` You may also read the work item's context folders: ${opts.extraReadDirs.join(', ')}.`
+    : '';
+  const parts = [
+    opts.systemContext.trim(),
+    `The session folder is ${opts.cwd}.${extra} In this version you can read files there; edits, shell commands and web requests are turned off, so describe changes instead of making them.`,
+  ];
+  if (history?.length) {
+    const lines = history.map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text}`);
+    parts.push(`The conversation so far (continue it):\n\n${lines.join('\n\n')}`);
+  }
+  return parts.filter(Boolean).join('\n\n');
+}
+
+/**
+ * The SDK's CommonJS build, through `require` (kept external by esbuild):
+ * the extension bundle is CommonJS, and this keeps the SDK out of activation.
+ */
+async function loadSdk(): Promise<Sdk> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('@microsoft/copilot-sdk') as Sdk;
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

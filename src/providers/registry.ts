@@ -4,7 +4,13 @@
 //
 // Setting values: `copilot` (default) and `claude-code`. `echo` is accepted
 // but not listed in package.json: it is the test double for Test mode / CI.
-// Later slices register more providers (Copilot SDK S-35, Claude Code S-37).
+// Later slices register more providers (Claude Code S-37).
+//
+// S-35: one id can have several implementations, tried in registration
+// order: `copilot` is the Copilot SDK first, then vscode.lm as its
+// fallback. The first available one runs; when a later one is picked, the
+// notice says why the earlier one is not available (`unavailableReason`,
+// e.g. the login command). Both record `provider: copilot`.
 
 import type { AgentProvider, ProviderId } from './types';
 
@@ -29,18 +35,43 @@ export interface ResolvedProvider {
 }
 
 export class ProviderRegistry {
-  private readonly providers = new Map<ProviderId, AgentProvider>();
+  private readonly providers = new Map<ProviderId, AgentProvider[]>();
 
   constructor(providers: readonly AgentProvider[] = []) {
     for (const p of providers) this.register(p);
   }
 
+  /** Adds `provider`; a second one with the same id is the first one's fallback. */
   register(provider: AgentProvider): void {
-    this.providers.set(provider.id, provider);
+    const chain = this.providers.get(provider.id) ?? [];
+    chain.push(provider);
+    this.providers.set(provider.id, chain);
   }
 
+  /** The first implementation of `id` (no availability check). */
   get(id: ProviderId): AgentProvider | undefined {
-    return this.providers.get(id);
+    return this.providers.get(id)?.[0];
+  }
+
+  /** Every registered implementation, for disposal. */
+  all(): AgentProvider[] {
+    return [...this.providers.values()].flat();
+  }
+
+  /**
+   * The first available implementation of `id`, with a notice when it is
+   * not the first one. Undefined when none is available.
+   */
+  async pick(id: ProviderId): Promise<ResolvedProvider | undefined> {
+    const chain = this.providers.get(id) ?? [];
+    const skipped: string[] = [];
+    for (const p of chain) {
+      if (await safeAvailable(p)) {
+        return skipped.length ? { provider: p, notice: `${skipped.join(' ')} Using ${p.label}.` } : { provider: p };
+      }
+      skipped.push(p.unavailableReason?.() ?? `${p.label} is not available.`);
+    }
+    return undefined;
   }
 
   /**
@@ -50,20 +81,33 @@ export class ProviderRegistry {
    */
   async resolve(setting: unknown): Promise<ResolvedProvider> {
     const preferredId = parseProviderSetting(setting);
-    const preferred = this.providers.get(preferredId);
-    if (preferred && (await safeAvailable(preferred))) return { provider: preferred };
+    const preferred = await this.pick(preferredId);
+    if (preferred) return preferred;
     for (const id of FALLBACK) {
-      const p = this.providers.get(id);
-      if (!p || id === preferredId) continue;
-      if (await safeAvailable(p)) {
-        return { provider: p, notice: `${NAMES[preferredId]} is not available; using ${p.label}.` };
-      }
+      if (id === preferredId || !this.providers.has(id)) continue;
+      const p = await this.pick(id);
+      if (p)
+        return { provider: p.provider, notice: `${NAMES[preferredId]} is not available; using ${p.provider.label}.` };
     }
-    const last = preferred ?? this.providers.get(DEFAULT_PROVIDER);
+    const own = this.providers.get(preferredId);
+    const last = own?.[own.length - 1] ?? this.lastOf(DEFAULT_PROVIDER);
     if (!last) throw new Error(`No chat provider is registered for "${preferredId}".`);
-    return preferred
+    return own
       ? { provider: last }
       : { provider: last, notice: `${NAMES[preferredId]} is not available; using ${last.label}.` };
+  }
+
+  /**
+   * For reopening a saved session of `id`: the first available
+   * implementation, else the last one (sending then shows its error).
+   */
+  async forSession(id: ProviderId): Promise<ResolvedProvider | undefined> {
+    return (await this.pick(id)) ?? (this.lastOf(id) && { provider: this.lastOf(id)! });
+  }
+
+  private lastOf(id: ProviderId): AgentProvider | undefined {
+    const chain = this.providers.get(id);
+    return chain?.[chain.length - 1];
   }
 }
 

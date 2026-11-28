@@ -7,5 +7,16 @@
 !package.json
 !README.md
 !LICENSE
+# S-35: the Copilot SDK is not bundled (esbuild external); it ships with its
+# runtime dependencies and the per-platform runtime package from node_modules.
+# `npm run package` keeps --no-dependencies, so this list is the whole set.
+# The platform package is the big part (win32-x64: ~208 MB unpacked); per-OS
+# .vsix files with `vsce package --target` are S-43.
+!node_modules/@microsoft/copilot-sdk/**
+!node_modules/@microsoft/copilot-sdk-*/**
+!node_modules/koffi/**
+!node_modules/lossless-json/**
+!node_modules/vscode-jsonrpc/**
+!node_modules/zod/**
 # Never ship the SDK spikes (S-00), even if the allow-list grows.
 spikes/**
