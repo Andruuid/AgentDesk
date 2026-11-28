@@ -421,7 +421,8 @@ docs or unused module formats.
 
 `scripts/check-readme.mjs` fails the build if a setting, command or
 keybinding in `package.json` is not mentioned in this README.
-`scripts/make-icon.mjs` regenerates `media/icon.png`.
+`scripts/make-icons.py` (Pillow) regenerates `media/icon.png` and the activity bar
+icon `media/agentdesk.png` from `assets/agent-icon-source.png`.
 
 ## License
 
