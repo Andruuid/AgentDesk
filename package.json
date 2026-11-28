@@ -57,6 +57,28 @@
         "title": "New Session",
         "category": "AgentDesk",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "agentdesk.newItem",
+        "title": "New Work Item",
+        "category": "AgentDesk",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentdesk.renameItem",
+        "title": "Rename",
+        "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.changePhase",
+        "title": "Change Phase",
+        "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.openVaultFolder",
+        "title": "Open Vault Folder",
+        "category": "AgentDesk",
+        "icon": "$(folder-opened)"
       }
     ],
     "menus": {
@@ -71,6 +93,33 @@
           "when": "view == agentdesk.tree",
           "group": "navigation@0"
         }
+      ],
+      "view/item/context": [
+        {
+          "command": "agentdesk.newItem",
+          "when": "view == agentdesk.tree && viewItem == project",
+          "group": "inline@0"
+        },
+        {
+          "command": "agentdesk.newItem",
+          "when": "view == agentdesk.tree && viewItem == project",
+          "group": "1_create@0"
+        },
+        {
+          "command": "agentdesk.renameItem",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "2_edit@0"
+        },
+        {
+          "command": "agentdesk.changePhase",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "agentdesk.openVaultFolder",
+          "when": "view == agentdesk.tree && viewItem =~ /^(project|item)/",
+          "group": "9_vault@0"
+        }
       ]
     },
     "configuration": {
@@ -81,6 +130,41 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Root folder of the AgentDesk vault. Must be outside any git repository. Empty means `C:\\AgentDeskVault` on Windows and `~/AgentDeskVault` elsewhere."
+        },
+        "agentdesk.phases": {
+          "type": "array",
+          "default": [],
+          "scope": "window",
+          "markdownDescription": "Work item phases, in board order. Each entry is a name (`\"Review\"`) or `{ \"name\": \"Review\", \"color\": \"orange\", \"icon\": \"eye\" }`. Empty means the defaults: New, Analysis, Implementation, Review, Bugfix, Done. If any entry is invalid, the defaults are used.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "color": {
+                    "type": "string"
+                  },
+                  "icon": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
         }
       }
     }

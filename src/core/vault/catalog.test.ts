@@ -83,7 +83,8 @@ describe('Catalog', () => {
     expect(
       planChanges(root, [
         { path: path.join(root, 'projects', 'shop', '.project.md.agentdesk-tmp-abc123'), kind: 'created' },
-        { path: path.join(root, 'projects', 'shop', 'items', 'X-1', 'item.md'), kind: 'changed' },
+        { path: path.join(root, 'projects', 'shop', 'items', 'X-1', 'context', 'ticket.md'), kind: 'changed' },
+        { path: path.join(root, 'projects', 'shop', 'items', 'X-1', '.item.md.agentdesk-tmp-abc'), kind: 'created' },
         { path: path.join(os.tmpdir(), 'elsewhere', 'projects', 'x', 'project.md'), kind: 'changed' },
         { path: path.join(root, 'agentdesk.json'), kind: 'changed' },
       ]),
@@ -132,4 +133,59 @@ describe('Catalog', () => {
     expect(names()).toEqual(['Shop']);
     expect(events[0]).toMatchObject({ vaultExistsChanged: true, reset: false });
   });
+
+  it('loads items with their projects and re-reads only a changed item.md', async () => {
+    await writeProject(root, 'shop', 'Shop');
+    const a = await writeItem(root, 'shop', 'SHOP-2-b', 'title: B\nkey: SHOP-2\nphase: New');
+    await writeItem(root, 'shop', 'SHOP-10-a', 'title: A\nkey: SHOP-10\nphase: New');
+    await catalog.load(root);
+    expect(catalog.itemsOf('shop').map((i) => i.key)).toEqual(['SHOP-2', 'SHOP-10']);
+    expect(events[0]?.items?.added).toHaveLength(2);
+    events = [];
+
+    await fs.writeFile(a, '---\ntitle: B\nkey: SHOP-2\nphase: Review\n---\nnotes\n');
+    await catalog.applyChanges([{ path: a, kind: 'changed' }]);
+    expect(catalog.item('shop/SHOP-2-b')?.phase).toBe('Review');
+    expect(events).toEqual([
+      { root, reset: false, vaultExistsChanged: false, items: { added: [], changed: ['shop/SHOP-2-b'], removed: [] } },
+    ]);
+  });
+
+  it('picks up a new item folder and drops a deleted one', async () => {
+    await writeProject(root, 'shop', 'Shop');
+    await catalog.load(root);
+    events = [];
+    await writeItem(root, 'shop', 'X-1', 'title: X');
+    const dir = path.join(root, 'projects', 'shop', 'items', 'X-1');
+    await catalog.applyChanges([
+      { path: dir, kind: 'created' },
+      { path: path.join(dir, 'context'), kind: 'created' },
+    ]);
+    expect(catalog.itemsOf('shop').map((i) => i.title)).toEqual(['X']);
+    expect(events[0]?.items).toEqual({ added: ['shop/X-1'], changed: [], removed: [] });
+
+    await fs.rm(dir, { recursive: true });
+    await catalog.applyChanges([{ path: dir, kind: 'deleted' }]);
+    expect(catalog.itemsOf('shop')).toEqual([]);
+    expect(events[1]?.items).toEqual({ added: [], changed: [], removed: ['shop/X-1'] });
+  });
+
+  it('removes the items of a removed project', async () => {
+    await writeProject(root, 'shop', 'Shop');
+    await writeItem(root, 'shop', 'X-1', 'title: X');
+    await catalog.load(root);
+    events = [];
+    await fs.rm(path.join(root, 'projects', 'shop'), { recursive: true });
+    await catalog.applyChanges([{ path: path.join(root, 'projects', 'shop'), kind: 'deleted' }]);
+    expect(catalog.allItems()).toEqual([]);
+    expect(events[0]).toMatchObject({ projects: { removed: ['shop'] }, items: { removed: ['shop/X-1'] } });
+  });
 });
+
+async function writeItem(base: string, slug: string, folder: string, fm: string): Promise<string> {
+  const dir = path.join(base, 'projects', slug, 'items', folder);
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'item.md');
+  await fs.writeFile(file, `---\n${fm}\n---\n`, 'utf8');
+  return file;
+}

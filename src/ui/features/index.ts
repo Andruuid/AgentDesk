@@ -14,7 +14,9 @@ import { WriteLock } from '../../core/vault/writeLock';
 import { AgentDeskTree } from '../tree/agentDeskTree';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
+import { itemsFeature } from './items';
 import { projectsFeature } from './projects';
+import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
 import { vaultWatcherFeature } from './vaultWatcher';
 
@@ -63,6 +65,8 @@ const FEATURES: readonly Feature[] = [
   vaultGuardFeature,
   vaultWatcherFeature,
   chatFeature,
+  itemsFeature,
+  vaultFolderFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
