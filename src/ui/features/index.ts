@@ -11,13 +11,16 @@ import { Catalog } from '../../core/vault/catalog';
 import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
+import { ActiveItem, type ActiveItemService } from '../activeItem';
 import { OpenSessions } from '../chat/openSessions';
 import { AgentDeskTree } from '../tree/agentDeskTree';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { itemsFeature } from './items';
+import { labelsFeature } from './labels';
 import { projectsFeature } from './projects';
 import { sessionsFeature } from './sessions';
+import { statusBarFeature } from './statusBar';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
 import { vaultWatcherFeature } from './vaultWatcher';
@@ -55,6 +58,12 @@ export interface FeatureContext {
   readonly catalog: Catalog;
   /** Chat sessions open in a panel in this window (S-19). */
   readonly openSessions: OpenSessions;
+  /**
+   * Active work item of this workspace (S-09), persisted in workspaceState.
+   * `get()` + `onDidChange` for consumers (S-20 default item), `set()` for
+   * S-29 (branch detection) and the status bar.
+   */
+  readonly activeItem: ActiveItemService;
 }
 
 export interface Feature {
@@ -72,6 +81,8 @@ const FEATURES: readonly Feature[] = [
   itemsFeature,
   vaultFolderFeature,
   sessionsFeature,
+  labelsFeature,
+  statusBarFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
@@ -85,12 +96,14 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     resolveVaultPath(vscode.workspace.getConfiguration('agentdesk').get<string>('vaultPath'));
   const catalog = new Catalog((message, err) => log.error(message, err));
   const catalogListener = catalog.onDidChange(() => tree.refresh());
+  const activeItem = new ActiveItem(extension.workspaceState, catalog);
 
   extension.subscriptions.push(
     log,
     tree,
     vaultChanged,
     projectsChanged,
+    activeItem,
     { dispose: () => (catalogListener.dispose(), catalog.dispose()) },
     vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
     vscode.commands.registerCommand('agentdesk.refreshTree', () => {
@@ -120,6 +133,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     },
     catalog,
     openSessions: new OpenSessions(),
+    activeItem,
   };
 
   for (const feature of FEATURES) {
