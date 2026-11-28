@@ -10,7 +10,10 @@ so it can be given to the agent without ever being pushed to GitHub.
   model API as a fallback) or with **Claude Code**, in AgentDesk's own chat
   panel: streaming answers, inline Approve / Deny / Always prompts,
   files-touched chips that open a diff.
-- A tree view with **Today**, **Inbox**, your projects and the **Archive**; a
+- A sidebar with your projects as colored banners, their work items and
+  sessions (most recently active first, live ones on top), a **Live** strip
+  for running sessions, **Unfiled** sessions and the **Archive** at the
+  bottom; right-click or "…" on any row for its actions; a
   **board** with drag-and-drop phases; a **work item panel** with notes,
   context files, sessions, files touched and the handoff note.
 - **Search** over everything (transcripts, notes, labels, keys, branches,
@@ -153,7 +156,7 @@ the Copilot plan", plan slices S-39–S-41) is **parked** until after v1.
 |---|---|
 | **Project** | A codebase: name, icon (codicon id or emoji), color, one or more repo folders, default provider and model. |
 | **Work item** | A ticket, feature or bug in a project: optional key (`SHOP-482`), title, phase, labels, branch, optional worktree, notes, context files, pinned files. |
-| **Session** | One chat: title, provider, model, billing, transcript, files touched, summary. A session without a work item lives in the **Inbox** and can be moved later. |
+| **Session** | One chat: title, provider, model, billing, transcript, files touched, summary. A session without a work item shows under **Unfiled** in the sidebar (stored in the vault's `inbox/`) and can be moved later. |
 | **Label** | A free tag with a color. |
 
 Phases (setting `agentdesk.phases`) default to Planning → Implementing →

@@ -12,8 +12,15 @@
 //
 // S-34: an optional node filter (`setFilter`, see treeFilter.ts) hides the
 // children it rejects, at every level.
+//
+// Since the sidebar webview (ui/webviews/sidebarView.ts) replaced the native
+// tree view, nothing renders this provider: it stays the registration hub
+// features use, and its change event (`refresh`, `setFilter`, registrations)
+// is what makes the sidebar re-post its snapshot. `filterInfo` carries the
+// S-34 query and catalog match to the sidebar model.
 
 import * as vscode from 'vscode';
+import type { CatalogMatch } from '../../core/index/filterMatch';
 
 export const ROOT_KIND = 'root';
 
@@ -58,6 +65,7 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
   private readonly decorators = new Map<string, NodeDecorator[]>();
   private readonly changed = new vscode.EventEmitter<AgentDeskNode | undefined>();
   private filter: ((node: AgentDeskNode) => boolean) | undefined;
+  private info: { readonly query: string; readonly match: CatalogMatch } | undefined;
   readonly onDidChangeTreeData = this.changed.event;
 
   constructor(private readonly log: vscode.LogOutputChannel) {}
@@ -101,9 +109,18 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
   }
 
   /** S-34: shows only the nodes `filter` accepts (undefined: all); refreshes the tree. */
-  setFilter(filter: ((node: AgentDeskNode) => boolean) | undefined): void {
+  setFilter(
+    filter: ((node: AgentDeskNode) => boolean) | undefined,
+    info?: { readonly query: string; readonly match: CatalogMatch },
+  ): void {
     this.filter = filter;
+    this.info = filter ? info : undefined;
     this.changed.fire(undefined);
+  }
+
+  /** The S-34 query and match behind the current filter (for the sidebar). */
+  get filterInfo(): { readonly query: string; readonly match: CatalogMatch } | undefined {
+    return this.info;
   }
 
   get filtered(): boolean {

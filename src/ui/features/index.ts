@@ -15,7 +15,8 @@ import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
 import { ActiveItem, type ActiveItemService } from '../activeItem';
 import { OpenSessions } from '../chat/openSessions';
-import { type AgentDeskNode, AgentDeskTree } from '../tree/agentDeskTree';
+import { AgentDeskTree } from '../tree/agentDeskTree';
+import { SIDEBAR_VIEW_ID, SidebarView, type SidebarHandle } from '../webviews/sidebarView';
 import { StatusBus } from '../../core/session/statusBus';
 import { archiveFeature } from './archive';
 import { boardFeature } from './board';
@@ -24,9 +25,8 @@ import { chatFeature } from './chat';
 import { contextFilesFeature } from './contextFiles';
 import { externalAgentFeature } from './externalAgent';
 import { handoffFeature } from './handoff';
-import { inboxFeature } from './inbox';
 import { itemPanelFeature } from './itemPanel';
-import { itemsFeature } from './items';
+import { configuredPhases, itemsFeature } from './items';
 import { labelsFeature } from './labels';
 import { notificationsFeature } from './notifications';
 import { projectsFeature } from './projects';
@@ -97,8 +97,11 @@ export interface FeatureContext {
    * `ownerOf` / `all` / `onDidChangeLocal` beyond the LiveStatusSource shape.
    */
   readonly statusBus: StatusBus;
-  /** The AgentDesk tree view (S-21 sets its badge). */
-  readonly treeView: vscode.TreeView<AgentDeskNode>;
+  /**
+   * The AgentDesk sidebar (a webview view rendering the `tree` data model;
+   * S-21 sets its badge). Filter state reaches it through `tree.setFilter`.
+   */
+  readonly sidebar: SidebarHandle;
   /**
    * Full-text search with filter syntax (S-34, core/index/queryParser.ts),
    * provided by the search feature: `search.search('label:backend rounding')`.
@@ -114,7 +117,6 @@ export interface Feature {
 
 // One feature per line, append-only (keeps parallel lanes merge-friendly).
 const FEATURES: readonly Feature[] = [
-  inboxFeature,
   projectsFeature,
   vaultGuardFeature,
   vaultWatcherFeature,
@@ -142,8 +144,6 @@ const FEATURES: readonly Feature[] = [
   settingsFeature,
 ];
 
-export const TREE_VIEW_ID = 'agentdesk.tree';
-
 export async function activateFeatures(extension: vscode.ExtensionContext): Promise<void> {
   const log = vscode.window.createOutputChannel('AgentDesk', { log: true });
   const tree = new AgentDeskTree(log);
@@ -156,7 +156,17 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
   const activeItem = new ActiveItem(extension.workspaceState, catalog);
   const liveStatus = new LiveStatusRelay();
   const statusBus = new StatusBus(windowFolderName());
-  const treeView = vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true });
+  const writeLock = new WriteLock();
+  const sidebar = new SidebarView({
+    extension,
+    log,
+    tree,
+    catalog,
+    statusBus,
+    writeLock,
+    vaultRoot,
+    phases: () => configuredPhases(),
+  });
 
   extension.subscriptions.push(
     log,
@@ -167,7 +177,10 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     liveStatus,
     statusBus,
     { dispose: () => (catalogListener.dispose(), catalog.dispose()) },
-    treeView,
+    sidebar,
+    vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar, {
+      webviewOptions: { retainContextWhenHidden: false },
+    }),
     vscode.commands.registerCommand('agentdesk.refreshTree', () => {
       void catalog.refresh();
       tree.refresh();
@@ -185,7 +198,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     tree,
     vaultRoot,
     onDidChangeVaultRoot: vaultChanged.event,
-    writeLock: new WriteLock(),
+    writeLock,
     vaultLock: new SharedLock(path.join(extension.globalStorageUri.fsPath, 'runtime', 'vault.lock')),
     onDidChangeProjects: projectsChanged.event,
     projectsChanged: () => {
@@ -198,7 +211,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     activeItem,
     liveStatus,
     statusBus,
-    treeView,
+    sidebar,
     search: new SearchService(),
   };
 

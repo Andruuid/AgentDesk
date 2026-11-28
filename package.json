@@ -29,7 +29,7 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onView:agentdesk.tree",
+    "onView:agentdesk.sidebar",
     "onStartupFinished"
   ],
   "contributes": {
@@ -45,7 +45,8 @@
     "views": {
       "agentdesk": [
         {
-          "id": "agentdesk.tree",
+          "type": "webview",
+          "id": "agentdesk.sidebar",
           "name": "AgentDesk"
         }
       ]
@@ -299,175 +300,43 @@
       "view/title": [
         {
           "command": "agentdesk.refreshTree",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation"
         },
         {
           "command": "agentdesk.newProject",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation@0"
         },
         {
           "command": "agentdesk.manageLabels",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "2_manage@0"
         },
         {
           "command": "agentdesk.filterTree",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation@1"
         },
         {
           "command": "agentdesk.clearTreeFilter",
-          "when": "view == agentdesk.tree && agentdesk.treeFiltered",
+          "when": "view == agentdesk.sidebar && agentdesk.treeFiltered",
           "group": "navigation@2"
         },
         {
           "command": "agentdesk.openBoard",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation@3"
         },
         {
           "command": "agentdesk.search",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation@4"
         },
         {
           "command": "agentdesk.openSettings",
-          "when": "view == agentdesk.tree",
+          "when": "view == agentdesk.sidebar",
           "group": "navigation@5"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "agentdesk.newItem",
-          "when": "view == agentdesk.tree && viewItem == project",
-          "group": "inline@0"
-        },
-        {
-          "command": "agentdesk.newItem",
-          "when": "view == agentdesk.tree && viewItem == project",
-          "group": "1_create@0"
-        },
-        {
-          "command": "agentdesk.newItemFromTicket",
-          "when": "view == agentdesk.tree && viewItem == project",
-          "group": "1_create@1"
-        },
-        {
-          "command": "agentdesk.renameItem",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "2_edit@0"
-        },
-        {
-          "command": "agentdesk.changePhase",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "2_edit@1"
-        },
-        {
-          "command": "agentdesk.openVaultFolder",
-          "when": "view == agentdesk.tree && viewItem =~ /^(project|item)/",
-          "group": "9_vault@0"
-        },
-        {
-          "command": "agentdesk.newSession",
-          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
-          "group": "inline@1"
-        },
-        {
-          "command": "agentdesk.newSession",
-          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
-          "group": "1_create@1"
-        },
-        {
-          "command": "agentdesk.openSession",
-          "when": "view == agentdesk.tree && viewItem =~ /^session/",
-          "group": "1_open@0"
-        },
-        {
-          "command": "agentdesk.renameSession",
-          "when": "view == agentdesk.tree && viewItem == session",
-          "group": "2_edit@0"
-        },
-        {
-          "command": "agentdesk.moveSession",
-          "when": "view == agentdesk.tree && viewItem == session",
-          "group": "2_edit@1"
-        },
-        {
-          "command": "agentdesk.editProject",
-          "when": "view == agentdesk.tree && viewItem == project",
-          "group": "2_edit@0"
-        },
-        {
-          "command": "agentdesk.editItemLabels",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "2_edit@2"
-        },
-        {
-          "command": "agentdesk.setActiveItem",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "0_active@0"
-        },
-        {
-          "command": "agentdesk.openItem",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "1_open@0"
-        },
-        {
-          "command": "agentdesk.openItem",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "inline@2"
-        },
-        {
-          "command": "agentdesk.markSessionDone",
-          "when": "view == agentdesk.tree && viewItem == session",
-          "group": "2_edit@2"
-        },
-        {
-          "command": "agentdesk.addContextFiles",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "3_context@0"
-        },
-        {
-          "command": "agentdesk.revealFilesTouched",
-          "when": "view == agentdesk.tree && (viewItem == session || viewItem == session.live)",
-          "group": "3_context@1"
-        },
-        {
-          "command": "agentdesk.archive",
-          "when": "view == agentdesk.tree && viewItem =~ /^(project|item|session)(.invalid)?$/",
-          "group": "8_archive@0"
-        },
-        {
-          "command": "agentdesk.restore",
-          "when": "view == agentdesk.tree && viewItem =~ /^archive.(project|item|session)$/",
-          "group": "inline@0"
-        },
-        {
-          "command": "agentdesk.restore",
-          "when": "view == agentdesk.tree && viewItem =~ /^archive.(project|item|session)$/",
-          "group": "8_archive@0"
-        },
-        {
-          "command": "agentdesk.wrapUp",
-          "when": "view == agentdesk.tree && (viewItem == session || viewItem == session.live)",
-          "group": "3_context@2"
-        },
-        {
-          "command": "agentdesk.continueItem",
-          "when": "view == agentdesk.tree && viewItem == item",
-          "group": "1_open@1"
-        },
-        {
-          "command": "agentdesk.openInClaudeAgent",
-          "when": "view == agentdesk.tree && viewItem == item && agentdesk.claudeAgentAvailable",
-          "group": "1_open@2"
-        },
-        {
-          "command": "agentdesk.newSessionWith",
-          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
-          "group": "1_create@2"
         }
       ],
       "explorer/context": [

@@ -25,7 +25,7 @@ export const sessionStatusFeature: Feature = {
     publisher.start();
     const updateBadge = (): void => {
       const n = bus.all().filter((e) => e.status === 'needs-input').length;
-      ctx.treeView.badge = n
+      ctx.sidebar.badge = n
         ? { value: n, tooltip: n === 1 ? '1 session needs input' : `${n} sessions need input` }
         : undefined;
     };
