@@ -7,12 +7,17 @@
 // the tool loop (toolLoop.ts); permission prompts go through the session's
 // PermissionBroker (`respond`); Stop and dispose deny pending prompts. Only
 // the turn's text is kept as history, not the tool exchanges.
+// Modes: acceptEdits / bypass are PermissionBroker rules (providers/modes.ts);
+// vscode.lm has no plan mode (a saved `plan` session runs in `default`).
 // S-25: `send(prompt, attachments)` puts the attached files' blocks after
 // the prompt in the request's user message (lmMessages.requestPrompt).
 
 import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { Emitter } from '../emitter';
-import type { AgentEvent, AgentSession, Attachment, PermissionDecision, SessionStatus } from '../types';
+import { modeRuleKinds } from '../modes';
+import type { AgentEvent, AgentMode, AgentSession, Attachment, PermissionDecision, SessionStatus } from '../types';
+
+export const LM_NO_PLAN_REASON = 'vscode.lm has no plan mode.';
 import {
   type ChatTurn,
   INPUT_BUDGET_SHARE,
@@ -74,6 +79,7 @@ export class LmSession implements AgentSession {
   private announced: string | undefined;
   /** S-22: permission prompts of this session's tools. */
   readonly permissions: PermissionBroker;
+  readonly unsupportedModes: Partial<Record<AgentMode, string>> = { plan: LM_NO_PLAN_REASON };
 
   constructor(
     readonly sessionId: string,
@@ -92,6 +98,12 @@ export class LmSession implements AgentSession {
 
   get status(): SessionStatus {
     return this._status;
+  }
+
+  /** Plan mode is not offered (`unsupportedModes`); it asks like `default`. */
+  setMode(mode: AgentMode): void {
+    const m = mode === 'plan' ? 'default' : mode;
+    this.permissions.setModeRules(modeRuleKinds(m), m);
   }
 
   /** Earlier turns, oldest first (a copy). */

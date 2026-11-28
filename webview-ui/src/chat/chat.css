@@ -767,3 +767,62 @@ button.secondary:hover {
   outline-offset: 2px;
   transition: outline-color 0.3s;
 }
+
+/* Mode picker: first in the toolbar; plan in the link color, bypass in the warning color. */
+.mode-plan .chat-mode,
+.mode-plan .composer-chevron {
+  color: var(--vscode-textLink-foreground);
+}
+
+.mode-bypass .chat-mode,
+.mode-bypass .composer-chevron {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.chat-mode:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* Plan approval card (plan mode); answered = one line. */
+.plan-card {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--vscode-textLink-foreground);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+}
+
+.plan-card.plan-answered {
+  flex-direction: row;
+  gap: 8px;
+  align-items: baseline;
+  border-color: var(--vscode-panel-border);
+  font-size: 0.9em;
+}
+
+.plan-title {
+  font-weight: 600;
+}
+
+.plan-state {
+  color: var(--vscode-descriptionForeground);
+}
+
+.plan-body {
+  max-height: 480px;
+  overflow: auto;
+}
+
+.plan-feedback {
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 2px;
+  padding: 4px 6px;
+  resize: vertical;
+}

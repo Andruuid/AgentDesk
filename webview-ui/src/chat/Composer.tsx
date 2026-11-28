@@ -1,11 +1,18 @@
 // The message box and what belongs to it: above it the session's folder and
-// git branch; inside it, under the text, the model picker (favourites
+// git branch; inside it, under the text, the mode picker (applies at once;
+// Shift+Tab in the text cycles it), the model picker (favourites
 // from the settings page first), the reasoning-effort slider and the send / stop button.
 // Model and effort apply from the next message.
 
 import type { FormEvent, ReactNode } from 'react';
-import { EFFORT_CHOICES, type EffortChoice, type ModelOption } from '../../../src/shared/protocol/chat';
-import type { EffortState, ModelsState, WorkspaceState } from './chatReducer';
+import {
+  EFFORT_CHOICES,
+  MODE_LABELS,
+  type EffortChoice,
+  type ModeChoice,
+  type ModelOption,
+} from '../../../src/shared/protocol/chat';
+import type { EffortState, ModelsState, ModeState, WorkspaceState } from './chatReducer';
 
 export interface ComposerProps {
   /** The text input (MentionInput). */
@@ -13,6 +20,7 @@ export interface ComposerProps {
   workspace?: WorkspaceState;
   models?: ModelsState;
   effort?: EffortState;
+  mode?: ModeState;
   readOnly: boolean;
   busy: boolean;
   canSend: boolean;
@@ -20,6 +28,7 @@ export interface ComposerProps {
   onStop(): void;
   onPickModel(model: string): void;
   onPickEffort?(effort: EffortChoice): void;
+  onPickMode?(mode: ModeChoice): void;
 }
 
 const ICON = { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': true } as const;
@@ -126,6 +135,43 @@ function ModelPicker(p: { models: ModelsState; onPick(model: string): void }) {
   );
 }
 
+/** The next mode Shift+Tab picks: the one after `current` that the provider can do. */
+export function nextMode(mode: ModeState): ModeChoice | undefined {
+  const usable = mode.choices.filter((c) => c.available).map((c) => c.id);
+  if (usable.length < 2) return undefined;
+  const at = usable.indexOf(mode.mode);
+  return usable[(at + 1) % usable.length];
+}
+
+function ModePicker({ mode, onPick }: { mode: ModeState; onPick?(m: ModeChoice): void }) {
+  const disabled = mode.choices.length === 0;
+  return (
+    <span className={`composer-select chat-mode-wrap mode-${mode.mode}`}>
+      <select
+        className="chat-model chat-mode"
+        aria-label="Mode"
+        title={disabled ? mode.reason : 'Mode, applies at once (Shift+Tab in the message box cycles)'}
+        value={mode.mode}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = mode.choices.find((c) => c.id === e.target.value);
+          if (next?.available && next.id !== mode.mode) onPick?.(next.id);
+        }}
+      >
+        {(disabled ? [{ id: mode.mode, available: true }] : mode.choices).map((c) => (
+          <option key={c.id} value={c.id} disabled={!c.available} title={c.reason}>
+            {MODE_LABELS[c.id]}
+            {c.reason ? ` (${c.reason})` : ''}
+          </option>
+        ))}
+      </select>
+      <span className="composer-chevron" aria-hidden="true">
+        ▾
+      </span>
+    </span>
+  );
+}
+
 function EffortSlider({ effort, onPick }: { effort: EffortState; onPick?(e: EffortChoice): void }) {
   const index = Math.max(0, EFFORT_CHOICES.indexOf(effort.effort));
   const title = !effort.available
@@ -165,11 +211,18 @@ export function Composer(p: ComposerProps) {
         {p.input}
         {!p.readOnly && (
           <div className="composer-toolbar">
+            {p.mode && <ModePicker mode={p.mode} onPick={p.onPickMode} />}
             {showModels && <ModelPicker models={p.models!} onPick={p.onPickModel} />}
             {showEffort && <EffortSlider effort={p.effort!} onPick={p.onPickEffort} />}
             <span className="composer-spacer" />
             {p.busy ? (
-              <button type="button" className="icon-button composer-send" aria-label="Stop" title="Stop" onClick={p.onStop}>
+              <button
+                type="button"
+                className="icon-button composer-send"
+                aria-label="Stop"
+                title="Stop"
+                onClick={p.onStop}
+              >
                 <StopIcon />
               </button>
             ) : (

@@ -14,6 +14,8 @@
 // Provider switch (`providers`), favourites in `models`, reasoning effort
 // (`effort`; `effortPicked` shows a slider move at once). `context`: the
 // header's context-window meter (latest figures win).
+// Modes: `mode` (picker state; `modePicked` shows a pick at once); plan
+// approvals are entries (`plan:<requestId>`) that `planResolved` answers.
 
 import type {
   BillingView,
@@ -22,6 +24,7 @@ import type {
   EffortChoice,
   HistoryItem,
   MentionItem,
+  ModeChoice,
   ModelOption,
   ProviderChoiceView,
   StreamEvent,
@@ -57,17 +60,37 @@ export interface PermissionEntry {
   /** `pending` until answered. */
   state: 'pending' | Decision;
   by?: 'user' | 'rule';
+  /** A rule of this mode approved it (not "Always"). */
+  mode?: ModeChoice;
+}
+
+type PlanDecision = Extract<StreamEvent, { type: 'planResolved' }>['decision'];
+
+/** A plan waiting for approval (plan mode), or its answer. */
+export interface PlanEntry {
+  requestId: string;
+  plan: string;
+  state: 'pending' | PlanDecision;
+  feedback?: string;
+}
+
+export interface ModeState {
+  mode: ModeChoice;
+  choices: { id: ModeChoice; available: boolean; reason?: string }[];
+  /** Why there is no choice (picker disabled). */
+  reason?: string;
 }
 
 export interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'notice' | 'tool' | 'permission' | 'vaultCopy';
+  role: 'user' | 'assistant' | 'notice' | 'tool' | 'permission' | 'vaultCopy' | 'plan';
   text: string;
   streaming?: boolean;
   level?: Level;
   tool?: ToolEntry;
   permission?: PermissionEntry;
   vaultCopy?: VaultCopyView;
+  plan?: PlanEntry;
   /** S-25: names of the files attached to a user message (`@src/a.ts`, `#ticket.md`). */
   attachments?: string[];
   /** S-34: transcript turn index of a saved message (scroll-to-turn). */
@@ -111,6 +134,8 @@ export interface ChatState {
   effort?: EffortState;
   /** The session's folder and git branch, above the message box; undefined = not shown. */
   workspace?: WorkspaceState;
+  /** Mode picker; undefined until the host sent it (no picker). */
+  mode?: ModeState;
   /** Context-window meter in the header; undefined = no figures yet (hidden). */
   context?: ContextState;
 }
@@ -178,6 +203,9 @@ export type ChatAction =
   | { type: 'effortPicked'; effort: EffortChoice }
   /** The user picked a model; shown at once, the host confirms with `models`. */
   | { type: 'modelPicked'; model: string }
+  | ({ type: 'mode' } & ModeState)
+  /** The user picked a mode (picker or Shift+Tab); shown at once, the host confirms with `mode`. */
+  | { type: 'modePicked'; mode: ModeChoice }
   | { type: 'filesTouched'; files: TouchedFileView[] }
   | { type: 'vaultCopy'; notice: VaultCopyView }
   | ({ type: 'mentionResults' } & MentionResults)
@@ -255,6 +283,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.effort ? { ...state, effort: { ...state.effort, effort: action.effort } } : state;
     case 'modelPicked':
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
+    case 'mode': {
+      const { type: _type, ...mode } = action;
+      return { ...state, mode };
+    }
+    case 'modePicked':
+      return state.mode ? { ...state, mode: { ...state.mode, mode: action.mode } } : state;
     case 'filesTouched':
       return { ...state, filesTouched: action.files };
     case 'wrapUp':
@@ -345,7 +379,10 @@ function applyEvent(state: ChatState, e: StreamEvent): ChatState {
       if (i >= 0) {
         const prev = state.messages[i]!;
         const messages = state.messages.slice();
-        messages[i] = { ...prev, permission: { ...prev.permission!, state: e.decision, by: e.by } };
+        messages[i] = {
+          ...prev,
+          permission: { ...prev.permission!, state: e.decision, by: e.by, ...(e.mode ? { mode: e.mode } : {}) },
+        };
         return { ...state, messages };
       }
       // Approved by an "Always" rule: no prompt was shown.
@@ -357,11 +394,30 @@ function applyEvent(state: ChatState, e: StreamEvent): ChatState {
         canAlwaysAllow: false,
         state: e.decision,
         by: e.by,
+        ...(e.mode ? { mode: e.mode } : {}),
       };
       return {
         ...state,
         messages: [...state.messages, { id, role: 'permission', text: permission.title, permission }],
       };
+    }
+    case 'planApproval': {
+      const plan: PlanEntry = { requestId: e.requestId, plan: e.plan, state: 'pending' };
+      return upsert(state, { id: `plan:${e.requestId}`, role: 'plan', text: e.plan, plan });
+    }
+    case 'planResolved': {
+      const i = state.messages.findIndex((m) => m.id === `plan:${e.requestId}`);
+      const prev = state.messages[i];
+      if (!prev?.plan) return state;
+      const messages = state.messages.slice();
+      messages[i] = {
+        ...prev,
+        plan: { ...prev.plan, state: e.decision, ...(e.feedback ? { feedback: e.feedback } : {}) },
+      };
+      // Approved: the session continues in the chosen mode (the host confirms with `mode`).
+      const next =
+        e.decision === 'approveAcceptEdits' ? 'acceptEdits' : e.decision === 'approveDefault' ? 'default' : undefined;
+      return { ...state, messages, ...(next && state.mode ? { mode: { ...state.mode, mode: next } } : {}) };
     }
   }
 }

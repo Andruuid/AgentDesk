@@ -27,6 +27,8 @@
 //   low | medium | high | xhigh | max; absent = the provider's default)
 //   (optional: context — `{ used, limit }`, the last context-window figures
 //   in tokens, so a reopened session's header meter shows at once)
+//   (optional: mode — the chat's mode picker, acceptEdits | plan | bypass;
+//   absent = default, ask before edits)
 //
 // S-37 `billing`: who pays for the session (`copilot` = the Copilot plan,
 // `anthropic` = the user's Anthropic account through Claude Code). Written
@@ -175,6 +177,8 @@ export interface SessionMeta {
   effort?: string;
   /** Last context-window figures in tokens (chat header meter); absent = none known. */
   context?: { used: number; limit: number };
+  /** Mode picked in the chat (`acceptEdits` | `plan` | `bypass`); absent = `default`. */
+  mode?: string;
   /** S-42: `external` for a stub of a session in another agent; absent = `chat` (see `sessionKind`). */
   kind?: string;
   /** S-42: which external agent holds the transcript (`vscode-claude`). */
@@ -230,6 +234,7 @@ const KNOWN_KEYS = [
   'billing',
   'effort',
   'context',
+  'mode',
   'kind',
   'externalAgent',
   'externalNote',
@@ -253,6 +258,7 @@ const metaSchema = z
     billing: optionalText,
     effort: optionalText,
     context: z.object({ used: z.number().nonnegative(), limit: z.number().positive() }).optional().catch(undefined),
+    mode: optionalText,
     kind: optionalText,
     externalAgent: optionalText,
     externalNote: optionalText,
@@ -375,6 +381,7 @@ export function parseSessionHead(textIn: string): ParsedSessionHead {
   if (d.billing) meta.billing = d.billing;
   if (d.effort?.trim()) meta.effort = d.effort.trim();
   if (d.context) meta.context = { used: d.context.used, limit: d.context.limit };
+  if (d.mode?.trim()) meta.mode = d.mode.trim();
   if (d.kind?.trim()) meta.kind = d.kind.trim();
   if (d.externalAgent) meta.externalAgent = d.externalAgent;
   if (d.externalNote) meta.externalNote = d.externalNote;
@@ -400,6 +407,7 @@ function serializeMeta(meta: SessionMeta): string {
   if (meta.billing) fm.billing = meta.billing;
   if (meta.effort) fm.effort = meta.effort;
   if (meta.context) fm.context = { used: meta.context.used, limit: meta.context.limit };
+  if (meta.mode && meta.mode !== 'default') fm.mode = meta.mode;
   if (meta.kind) fm.kind = meta.kind;
   if (meta.externalAgent) fm.externalAgent = meta.externalAgent;
   if (meta.externalNote) fm.externalNote = meta.externalNote;

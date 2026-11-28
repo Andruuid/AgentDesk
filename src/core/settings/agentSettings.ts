@@ -8,6 +8,7 @@
 //   agentdesk.defaultModels            { copilot?: string; 'claude-code'?: string }
 //   agentdesk.favoriteModels           string[] of "<provider>:<modelId>", e.g. "claude-code:opus"
 //   agentdesk.defaultReasoningEffort   'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+//   agentdesk.defaultMode              'default' | 'acceptEdits' | 'plan' | 'bypass' (chat mode picker)
 //
 // Precedence for a new session's model: project `defaultModel` (S-20) >
 // agentdesk.defaultModels[provider] > the provider's own default.
@@ -20,6 +21,14 @@ export const AGENT_PROVIDERS: readonly AgentProviderId[] = ['copilot', 'claude-c
 export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const REASONING_EFFORTS: readonly ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+/** The chat's mode for new sessions (providers/modes.ts). */
+export type DefaultMode = 'default' | 'acceptEdits' | 'plan' | 'bypass';
+export const DEFAULT_MODES: readonly DefaultMode[] = ['default', 'acceptEdits', 'plan', 'bypass'];
+
+export function isDefaultMode(v: unknown): v is DefaultMode {
+  return typeof v === 'string' && (DEFAULT_MODES as readonly string[]).includes(v);
+}
+
 export interface FavoriteModel {
   readonly provider: AgentProviderId;
   readonly model: string;
@@ -30,6 +39,7 @@ export interface AgentSettings {
   readonly defaultModels: Readonly<Partial<Record<AgentProviderId, string>>>;
   readonly favoriteModels: readonly FavoriteModel[];
   readonly defaultReasoningEffort: ReasoningEffort;
+  readonly defaultMode: DefaultMode;
 }
 
 export const SETTING_KEYS = {
@@ -37,6 +47,7 @@ export const SETTING_KEYS = {
   defaultModels: 'defaultModels',
   favoriteModels: 'favoriteModels',
   defaultReasoningEffort: 'defaultReasoningEffort',
+  defaultMode: 'defaultMode',
 } as const;
 
 export function isProviderId(v: unknown): v is AgentProviderId {
@@ -82,11 +93,13 @@ export function readAgentSettings(get: (key: string) => unknown): AgentSettings 
     favoriteModels.push(f);
   }
   const effort = get(SETTING_KEYS.defaultReasoningEffort);
+  const mode = get(SETTING_KEYS.defaultMode);
   return {
     defaultProvider: isProviderId(provider) ? provider : 'copilot',
     defaultModels,
     favoriteModels,
     defaultReasoningEffort: isReasoningEffort(effort) ? effort : 'default',
+    defaultMode: isDefaultMode(mode) ? mode : 'default',
   };
 }
 

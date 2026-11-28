@@ -30,6 +30,8 @@ export type SessionMessage = Extract<
       | 'wrapUp'
       | 'setProvider'
       | 'setEffort'
+      | 'setMode'
+      | 'planAnswer'
       | 'toggleFavorite';
   }
 >;

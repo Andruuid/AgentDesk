@@ -60,6 +60,14 @@ export class ScriptedQuery {
     this.models.push(model);
   }
 
+  /** Modes sent with `setPermissionMode`. */
+  permissionModes: string[] = [];
+
+  async setPermissionMode(mode: string) {
+    this.permissionModes.push(mode);
+    return { mode };
+  }
+
   /** Settings sent with `applyFlagSettings` (effort changes); `rejectFlags` makes it fail. */
   flags: Record<string, unknown>[] = [];
   rejectFlags = false;

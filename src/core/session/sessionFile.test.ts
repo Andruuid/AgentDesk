@@ -217,6 +217,13 @@ describe('session file format v1', () => {
     expect(head.problems).toEqual([]);
     expect(head.meta!.context).toBeUndefined();
   });
+
+  it('round-trips the mode; default is omitted', () => {
+    const text = serializeSessionFile(doc([], { mode: 'plan' }));
+    expect(text).toMatch(/^mode: plan$/m);
+    expect(parseSessionFile(text).meta!.mode).toBe('plan');
+    expect(serializeSessionFile(doc([], { mode: 'default' }))).not.toMatch(/^mode:/m);
+  });
 });
 
 describe('billing (S-37)', () => {

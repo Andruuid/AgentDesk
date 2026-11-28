@@ -1,13 +1,14 @@
 import { type FormEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
-import { type Mention, type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
+import { type Mention, type ModeChoice, type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
 import { ChatHeader } from './ChatHeader';
-import { Composer } from './Composer';
+import { Composer, nextMode } from './Composer';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
 import { FilesTouched } from './FilesTouched';
 import { Markdown } from './Markdown';
 import { MentionInput, mentionLabel } from './MentionInput';
 import { PermissionPrompt } from './PermissionPrompt';
+import { PlanCard } from './PlanCard';
 import { ToolCall } from './ToolCall';
 import { VaultCopyNotice } from './VaultCopyNotice';
 
@@ -58,6 +59,11 @@ export function ChatApp({ post }: ChatAppProps) {
     setReveal(undefined);
   }, [reveal, state.messages]);
 
+  const pickMode = (mode: ModeChoice): void => {
+    dispatch({ type: 'modePicked', mode });
+    post({ type: 'setMode', mode });
+  };
+
   const send = (e?: FormEvent): void => {
     e?.preventDefault();
     const text = draft;
@@ -92,6 +98,8 @@ export function ChatApp({ post }: ChatAppProps) {
           workspace={state.workspace}
           models={state.models}
           effort={state.effort}
+          mode={state.mode}
+          onPickMode={pickMode}
           readOnly={state.readOnly}
           busy={state.busy}
           canSend={!!draft.trim() && !state.readOnly}
@@ -114,9 +122,11 @@ export function ChatApp({ post }: ChatAppProps) {
               results={state.mentionResults}
               onQuery={(kind, text, requestId) => post({ type: 'mentionQuery', kind, text, requestId })}
               onSubmit={() => send()}
-              placeholder={
-                state.readOnly ? 'This session is read-only.' : 'Ask anything · @ for files, # for context'
-              }
+              onCycleMode={() => {
+                const next = state.mode && !state.readOnly ? nextMode(state.mode) : undefined;
+                if (next) pickMode(next);
+              }}
+              placeholder={state.readOnly ? 'This session is read-only.' : 'Ask anything · @ for files, # for context'}
               disabled={state.readOnly}
             />
           }
@@ -144,6 +154,7 @@ export function revealTarget(list: HTMLElement | null, messages: readonly ChatMe
 const Message = memo(function Message({ message, readOnly }: { message: ChatMessage; readOnly: boolean }) {
   if (message.tool) return <ToolCall tool={message.tool} />;
   if (message.permission) return <PermissionPrompt permission={message.permission} readOnly={readOnly} />;
+  if (message.plan) return <PlanCard plan={message.plan} readOnly={readOnly} />;
   if (message.vaultCopy) return <VaultCopyNotice notice={message.vaultCopy} readOnly={readOnly} />;
   const cls = [
     'msg',

@@ -608,6 +608,24 @@
             "max"
           ],
           "markdownDescription": "Reasoning effort for new sessions. `default` lets the model decide. Models that don't support effort ignore it."
+        },
+        "agentdesk.defaultMode": {
+          "type": "string",
+          "default": "default",
+          "scope": "application",
+          "enum": [
+            "default",
+            "acceptEdits",
+            "plan",
+            "bypass"
+          ],
+          "enumDescriptions": [
+            "Ask before edits: tools ask for permission.",
+            "Edit automatically: file edits are approved, everything else asks.",
+            "Plan mode: the agent researches and proposes a plan, makes no edits.",
+            "Bypass permissions: everything is approved. Requests that would leak vault content still ask."
+          ],
+          "markdownDescription": "The chat mode new sessions start in. Change it per session in the message box (Shift+Tab cycles). vscode.lm has no plan mode."
         }
       }
     },

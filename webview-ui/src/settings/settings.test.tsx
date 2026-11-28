@@ -21,6 +21,7 @@ const view: SettingsView = {
   defaultModels: { 'claude-code': 'opus' },
   favorites: ['claude-code:opus', 'copilot:gpt-x', 'claude-code:sonnet'],
   effort: 'high',
+  mode: 'default',
   vaultPath: '',
   vaultPathEffective: 'C:\\AgentDeskVault',
   worktreeRoot: 'D:\\wt',
@@ -83,7 +84,7 @@ describe('SettingsApp', () => {
   it('says ready and renders every section', () => {
     expect(posted[0]).toEqual({ type: 'ready' });
     const headings = [...container.querySelectorAll('h2')].map((h) => h.textContent);
-    expect(headings).toEqual(['Providers', 'Models', 'Reasoning effort', 'General']);
+    expect(headings).toEqual(['Providers', 'Models', 'Reasoning effort', 'Mode', 'General']);
   });
 
   it('every posted message passes the host guard', () => {
@@ -161,6 +162,16 @@ describe('SettingsApp', () => {
       slider.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(posted.at(-1)).toEqual({ type: 'setEffort', effort: 'max' });
+  });
+
+  it('default mode select posts the chosen mode', () => {
+    const select = q<HTMLSelectElement>('#defaultMode');
+    expect(select.value).toBe('default');
+    act(() => {
+      select.value = 'plan';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(posted.at(-1)).toEqual({ type: 'setDefaultMode', mode: 'plan' });
   });
 
   it('general: browse, toggles, auto-archive days, phases link', () => {

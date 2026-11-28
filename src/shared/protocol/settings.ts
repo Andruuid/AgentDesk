@@ -10,7 +10,7 @@
 // workspace, and the page updates from the configuration change event.
 
 import { z } from 'zod';
-import { AGENT_PROVIDERS, REASONING_EFFORTS } from '../../core/settings/agentSettings';
+import { AGENT_PROVIDERS, DEFAULT_MODES, REASONING_EFFORTS } from '../../core/settings/agentSettings';
 
 export const providerIdSchema = z.enum(AGENT_PROVIDERS as unknown as ['copilot', 'claude-code']);
 export type SettingsProviderId = z.infer<typeof providerIdSchema>;
@@ -18,6 +18,9 @@ export type SettingsProviderId = z.infer<typeof providerIdSchema>;
 export const effortSchema = z.enum(
   REASONING_EFFORTS as unknown as ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
 );
+
+/** `agentdesk.defaultMode`: the chat mode new sessions start in. */
+export const modeSchema = z.enum(DEFAULT_MODES as unknown as ['default', 'acceptEdits', 'plan', 'bypass']);
 
 const modelId = z.string().trim().min(1).max(200);
 /** `<provider>:<modelId>`, as in `agentdesk.favoriteModels`. */
@@ -48,6 +51,7 @@ export const settingsViewSchema = z.strictObject({
   /** `agentdesk.favoriteModels`, sanitized, in the user's order. */
   favorites: z.array(favorite),
   effort: effortSchema,
+  mode: modeSchema,
   /** Raw setting values; `*Effective` is what an empty value resolves to. */
   vaultPath: z.string(),
   vaultPathEffective: z.string(),
@@ -91,6 +95,7 @@ export const settingsWebviewToHostSchema = z.discriminatedUnion('type', [
   /** The whole favourites list, in order. */
   z.strictObject({ type: z.literal('setFavorites'), favorites: z.array(favorite).max(200) }),
   z.strictObject({ type: z.literal('setEffort'), effort: effortSchema }),
+  z.strictObject({ type: z.literal('setDefaultMode'), mode: modeSchema }),
   /** Empty value = back to the default folder. */
   z.strictObject({ type: z.literal('setPath'), key: pathKeySchema, value: z.string().max(1000) }),
   /** Folder picker; the host writes the chosen folder. */

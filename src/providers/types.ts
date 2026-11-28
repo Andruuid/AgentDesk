@@ -12,6 +12,15 @@ export type PermissionDecision = 'allow' | 'allowAlways' | 'deny';
 /** A reasoning effort level sent to a provider; "default" is expressed as undefined (send nothing). */
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+/**
+ * The chat's mode picker (src/providers/modes.ts): `default` asks before
+ * tools as usual, `acceptEdits` approves file edits, `plan` researches and
+ * proposes a plan without edits, `bypass` approves everything. Flagged
+ * requests (vault leak) always ask.
+ */
+export type AgentMode = 'default' | 'acceptEdits' | 'plan' | 'bypass';
+/** The answer to a `planApproval`: approve and continue in that mode, or keep planning. */
+export type PlanDecision = 'approveAcceptEdits' | 'approveDefault' | 'keepPlanning';
 
 export type AgentErrorCode = 'auth' | 'modelNotFound' | 'rateLimit' | 'billing' | 'network' | 'unknown';
 
@@ -55,7 +64,16 @@ export type AgentEvent =
       title?: string;
       path?: string;
       command?: string;
+      /** A rule of this mode (not "Always") approved it. */
+      mode?: AgentMode;
     }
+  /**
+   * Plan mode: the agent asks to leave plan mode with `plan` (markdown).
+   * Answered with `AgentSession.respondPlan`; persisted as an assistant turn.
+   */
+  | { type: 'planApproval'; requestId: string; plan: string }
+  /** The answer to a `planApproval`; on approval the session is already in the new mode. */
+  | { type: 'planResolved'; requestId: string; decision: PlanDecision; feedback?: string }
   | {
       type: 'fileEdit';
       callId?: string;
@@ -141,6 +159,16 @@ export interface AgentSession {
    */
   setEffort?(effort: EffortLevel | undefined): void;
   /**
+   * Optional: the mode from now on (mid-turn too). Absent = no mode picker.
+   * acceptEdits / bypass are PermissionBroker rules, never SDK modes, so
+   * every request still passes the vault flaggers.
+   */
+  setMode?(mode: AgentMode): void;
+  /** Optional: modes this session can't do, with the reason (tooltip). */
+  readonly unsupportedModes?: Partial<Record<AgentMode, string>>;
+  /** Optional: answers a `planApproval` event (`feedback` goes to the agent on keepPlanning). */
+  respondPlan?(requestId: string, decision: PlanDecision, feedback?: string): void;
+  /**
    * Optional (S-24): the session's permission broker, so the chat can add
    * flaggers (vault-leak check). Providers that ask through a
    * PermissionBroker expose it here.
@@ -183,6 +211,8 @@ export interface StartSessionOptions {
   model?: string;
   /** Reasoning effort to start with; undefined = the provider's default. */
   effort?: EffortLevel;
+  /** Mode to start in; undefined = `default`. */
+  mode?: AgentMode;
   /**
    * Earlier turns from the saved transcript (resume, S-19). Providers that
    * keep no state of their own (vscode.lm) resend them; SDK providers that

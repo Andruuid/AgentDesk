@@ -4,6 +4,8 @@
 // Escape closes. A chosen file replaces the typed token with its path and
 // becomes a chip above the input; the chips go with the next message.
 // Disabled suggestions (PDFs, binaries) show why and can't be chosen.
+// Shift+Tab without an open popup cycles the chat mode (`onCycleMode`), as in
+// Claude Code; with the popup open, Tab keeps choosing a suggestion.
 
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Mention } from '../../../src/shared/protocol/chat';
@@ -22,6 +24,8 @@ export interface MentionInputProps {
   onSubmit(): void;
   disabled: boolean;
   placeholder: string;
+  /** Shift+Tab (no popup open): the next mode. Absent = Shift+Tab moves focus as usual. */
+  onCycleMode?(): void;
 }
 
 interface ActiveQuery {
@@ -104,6 +108,11 @@ export function MentionInput(p: MentionInputProps) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Tab' && e.shiftKey && !open && p.onCycleMode) {
+      e.preventDefault();
+      p.onCycleMode();
+      return;
+    }
     if (open) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!items.length) return;

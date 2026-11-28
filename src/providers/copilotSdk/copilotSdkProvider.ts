@@ -28,6 +28,15 @@
 //   theirs) when it knows the id; otherwise (e.g. a session started on
 //   vscode.lm) a new SDK session gets the saved turns as context, with a
 //   notice, and its id becomes the new `providerSessionId`.
+// - Modes (providers/modes.ts): acceptEdits / bypass are PermissionBroker
+//   rules; the SDK stays at `permissions.mode: 'manual'` (never `allow-all`,
+//   which would skip `onRequest` and the vault flaggers). Plan mode is the
+//   runtime's own (`rpc.mode.set({ mode: 'plan' | 'interactive' })`,
+//   @experimental: a failure is a warning notice). The agent asks to leave
+//   it through `interaction.onExitPlanModeRequest`: a `planApproval`
+//   (PlanGate) the chat's plan card answers; approved = `interactive` (never
+//   autopilot), and the session is set back to `interactive` if the runtime
+//   stayed in plan mode.
 // - `ask` (auto-titles, wrap-up) is delegated to vscode.lm when given, so
 //   it costs no SDK session.
 
@@ -36,6 +45,8 @@ import type * as SdkModule from '@microsoft/copilot-sdk';
 import type {
   CopilotClient,
   CopilotSession,
+  ExitPlanModeRequest,
+  ExitPlanModeResult,
   Model,
   PermissionRequest,
   PermissionRequestResult,
@@ -44,10 +55,13 @@ import type {
 } from '@microsoft/copilot-sdk';
 import { PathPolicy } from '../../core/agent/pathPolicy';
 import { PermissionBroker } from '../../core/agent/permissionBroker';
+import { PlanGate } from '../../core/agent/planGate';
 import { promptWithAttachments } from '../../core/context/attachments';
 import { Emitter } from '../emitter';
+import { modeAfterPlan, modeRuleKinds } from '../modes';
 import type {
   AgentEvent,
+  AgentMode,
   AgentProvider,
   AgentSession,
   AskOptions,
@@ -56,6 +70,7 @@ import type {
   HistoryTurn,
   ModelInfo,
   PermissionDecision,
+  PlanDecision,
   SessionStatus,
   StartSessionOptions,
 } from '../types';
@@ -227,6 +242,10 @@ export class CopilotSdkProvider implements AgentProvider {
         onRequest: (req: PermissionRequest) =>
           ref.wrapper ? ref.wrapper.onPermission(req) : { kind: 'reject', feedback: 'The session is not ready yet.' },
       },
+      interaction: {
+        onExitPlanModeRequest: (req: ExitPlanModeRequest) =>
+          ref.wrapper ? ref.wrapper.onExitPlan(req) : { approved: false, feedback: 'The session is not ready yet.' },
+      },
       github: { telemetryEnabled: false },
     });
     let session: CopilotSession;
@@ -255,9 +274,11 @@ export class CopilotSdkProvider implements AgentProvider {
       !!sessionId,
       notice,
       { model: opts.model, effort: opts.effort, sdkEffort: (m, e) => this.sdkEffort(m, e) },
+      opts.mode ?? 'default',
     );
     ref.wrapper = wrapper;
     for (const e of early) wrapper.onSdkEvent(e);
+    if (opts.mode === 'plan') await wrapper.setSdkMode('plan');
     return wrapper;
   }
 
@@ -307,6 +328,10 @@ class CopilotSdkSession implements AgentSession {
   private effort: EffortLevel | undefined;
   private effortChanged = false;
   private readonly sdkEffort: (model: string | undefined, effort: EffortLevel | undefined) => string | undefined;
+  /** Plan mode: exit-plan requests waiting for the plan card. */
+  private readonly plans: PlanGate;
+  /** A failed switch to plan mode at the start, shown when the first turn starts. */
+  private modeNotice: string | undefined;
   private disposed = false;
 
   constructor(
@@ -321,6 +346,7 @@ class CopilotSdkSession implements AgentSession {
       effort: EffortLevel | undefined;
       sdkEffort: (model: string | undefined, effort: EffortLevel | undefined) => string | undefined;
     },
+    private mode: AgentMode = 'default',
   ) {
     this.model = choice.model;
     this.effort = choice.effort;
@@ -328,6 +354,64 @@ class CopilotSdkSession implements AgentSession {
     this.mapper = new CopilotEventMapper(sessionId, resumed);
     this.providerSessionId = sdk.sessionId;
     this.permissions = new PermissionBroker({ emit: (e) => this.emitter.fire(e), idPrefix: sessionId });
+    this.permissions.setModeRules(modeRuleKinds(this.mode), this.mode);
+    this.plans = new PlanGate({
+      emit: (e) => {
+        if (!this.disposed) this.emitter.fire(e);
+      },
+      idPrefix: sessionId,
+      onAnswer: (a) => {
+        const next = modeAfterPlan(a.decision);
+        if (next) this.applyMode(next);
+      },
+    });
+  }
+
+  setMode(mode: AgentMode): void {
+    if (mode === this.mode) return;
+    const wasPlan = this.mode === 'plan';
+    this.applyMode(mode);
+    // While a plan waits for its answer, the runtime switches after it (onExitPlan).
+    if (wasPlan !== (mode === 'plan') && !this.plans.pendingIds.length) {
+      void this.setSdkMode(mode === 'plan' ? 'plan' : 'interactive');
+    }
+  }
+
+  respondPlan(requestId: string, decision: PlanDecision, feedback?: string): void {
+    this.plans.respond(requestId, decision, feedback);
+  }
+
+  private applyMode(mode: AgentMode): void {
+    this.mode = mode;
+    this.permissions.setModeRules(modeRuleKinds(mode), mode);
+  }
+
+  /** The runtime's own mode (@experimental RPC); a failure is a warning in the chat. */
+  async setSdkMode(mode: 'plan' | 'interactive', expectedMode?: 'plan'): Promise<void> {
+    try {
+      await this.sdk.rpc.mode.set({ mode, ...(expectedMode ? { expectedMode } : {}) });
+    } catch (err) {
+      if (this.disposed) return;
+      const text = `Copilot could not switch to ${mode === 'plan' ? 'plan mode' : 'normal mode'}: ${errText(err)}`;
+      // Before the first turn nobody listens yet: shown when the turn starts.
+      if (this.turn === 0) this.modeNotice = text;
+      else this.emitter.fire({ type: 'notice', level: 'warning', code: 'modeFailed', text });
+    }
+  }
+
+  /** `interaction.onExitPlanModeRequest`: the plan card decides. */
+  async onExitPlan(req: ExitPlanModeRequest): Promise<ExitPlanModeResult> {
+    if (this.disposed) return { approved: false, feedback: 'The AgentDesk session was closed.' };
+    const plan = req.planContent?.trim() ? req.planContent : req.summary;
+    const answer = await this.plans.request(plan || 'Copilot did not include the plan text.');
+    if (answer.decision === 'keepPlanning') {
+      return { approved: false, ...(answer.feedback ? { feedback: answer.feedback } : {}) };
+    }
+    // Never autopilot: AgentDesk keeps asking through the broker.
+    const action = ['interactive', 'exit_only'].find((a) => req.actions.includes(a));
+    // After the runtime has the answer: leave plan mode if it did not.
+    setTimeout(() => void this.setSdkMode('interactive', 'plan'), 0);
+    return { approved: true, ...(action ? { selectedAction: action } : {}) };
   }
 
   /** Every SDK event of this session (registered through `events.onEvent` at creation). */
@@ -364,6 +448,10 @@ class CopilotSdkSession implements AgentSession {
     if (this.startNotice) {
       this.emitter.fire({ type: 'notice', level: 'info', code: 'replayed', text: this.startNotice });
       this.startNotice = undefined;
+    }
+    if (this.modeNotice) {
+      this.emitter.fire({ type: 'notice', level: 'warning', code: 'modeFailed', text: this.modeNotice });
+      this.modeNotice = undefined;
     }
     this.fireAll(this.mapper.beginTurn());
     try {
@@ -420,6 +508,7 @@ class CopilotSdkSession implements AgentSession {
   async abort(): Promise<void> {
     // Stop answers open prompts with deny, so the SDK can end the turn.
     this.permissions.cancelPending();
+    this.plans.cancelPending();
     if (!this.mapper.turnRunning) return;
     try {
       await this.sdk.abort();
@@ -434,6 +523,7 @@ class CopilotSdkSession implements AgentSession {
     clearTimeout(this.abortTimer);
     // Panel closed: a pending prompt resolves as denied.
     this.permissions.dispose();
+    this.plans.dispose();
     if (this.mapper.turnRunning) await this.sdk.abort().catch(() => undefined);
     this.disposed = true;
     await this.sdk.disconnect().catch(() => undefined);

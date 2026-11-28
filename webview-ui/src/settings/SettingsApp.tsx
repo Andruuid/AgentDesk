@@ -34,6 +34,14 @@ const EFFORT_LABELS: Record<(typeof EFFORTS)[number], string> = {
   max: 'Max',
 };
 
+export const MODES = ['default', 'acceptEdits', 'plan', 'bypass'] as const;
+const MODE_LABELS: Record<(typeof MODES)[number], string> = {
+  default: 'Ask before edits',
+  acceptEdits: 'Edit automatically',
+  plan: 'Plan mode',
+  bypass: 'Bypass permissions',
+};
+
 interface ModelList {
   models: SettingsModel[];
   error?: string;
@@ -100,6 +108,7 @@ export function SettingsApp({ post }: SettingsAppProps) {
       <ProvidersSection settings={settings} status={status} post={post} />
       <ModelsSection settings={settings} models={models} post={post} />
       <EffortSection settings={settings} post={post} />
+      <ModeSection settings={settings} post={post} />
       <GeneralSection settings={settings} post={post} />
     </main>
   );
@@ -384,6 +393,37 @@ function EffortSection({ settings, post }: { settings: SettingsView; post: Setti
       <p className="hint">
         Claude Code uses it as the effort level. Copilot sends it as <code>reasoningEffort</code> on models that support
         it. VS Code LM ignores it.
+      </p>
+    </section>
+  );
+}
+
+// ---- 3b. Default mode -------------------------------------------------------
+
+function ModeSection({ settings, post }: { settings: SettingsView; post: SettingsAppProps['post'] }) {
+  return (
+    <section aria-labelledby="sec-mode">
+      <h2 id="sec-mode">Mode</h2>
+      <div className="row">
+        <label htmlFor="defaultMode">Default mode for new sessions</label>
+        <select
+          id="defaultMode"
+          value={settings.mode}
+          onChange={(e) => {
+            const next = MODES.find((m) => m === e.target.value);
+            if (next && next !== settings.mode) post({ type: 'setDefaultMode', mode: next });
+          }}
+        >
+          {MODES.map((m) => (
+            <option key={m} value={m}>
+              {MODE_LABELS[m]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="hint">
+        Change it per session in the message box (Shift+Tab cycles). Edit automatically approves file edits; Bypass
+        approves everything. Requests that would copy vault content still ask. VS Code LM has no plan mode.
       </p>
     </section>
   );
