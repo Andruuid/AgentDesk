@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { newSessionMeta, serializeSessionFile, type Turn } from '../session/sessionFile';
-import { sessionDocument, TITLE_TURN, type SessionRef } from './indexDocuments';
+import { buildItemFile } from '../vault/itemRepo';
+import {
+  contextDocument,
+  contextTextKind,
+  itemDocument,
+  projectDocument,
+  sessionDocument,
+  TITLE_TURN,
+  type SessionRef,
+} from './indexDocuments';
 
 function sessionText(opts: { id: string; title: string; updated?: string; summary?: string; turns: Turn[] }): string {
   const meta = newSessionMeta({
@@ -62,5 +71,63 @@ describe('sessionDocument', () => {
     const doc = sessionDocument(ref, 'no front-matter here');
     expect(doc).toMatchObject({ sessionId: 'cat-id', title: 'Catalog title', updated: '2026-01-01' });
     expect(doc.rows).toEqual([{ turn: TITLE_TURN, kind: 'title', text: 'Catalog title' }]);
+  });
+});
+
+describe('itemDocument / contextDocument / projectDocument', () => {
+  const ref = {
+    file: 'C:/v/item.md',
+    itemId: 'shop/SHOP-1-x',
+    projectSlug: 'shop',
+    projectName: 'Shop Backend',
+    archived: false,
+  };
+
+  it('indexes key, title, labels, branch, project and the notes body', () => {
+    const text = buildItemFile(
+      {
+        key: 'SHOP-1',
+        title: 'Discounts',
+        phase: 'Review',
+        labels: ['backend', 'pricing'],
+        branch: 'feature/x',
+        body: 'My notes\r\n',
+      },
+      new Date('2026-11-01T00:00:00Z'),
+    );
+    const doc = itemDocument(ref, text);
+    expect(doc).toMatchObject({
+      key: 'SHOP-1',
+      title: 'Discounts',
+      phase: 'Review',
+      labels: ['backend', 'pricing'],
+      branch: 'feature/x',
+    });
+    expect(doc.rows.map((r) => [r.kind, r.text])).toEqual([
+      ['title', 'SHOP-1\nDiscounts'],
+      ['meta', 'backend pricing\nfeature/x\nShop Backend\nReview'],
+      ['notes', 'My notes\r\n'],
+    ]);
+  });
+
+  it('falls back to the folder name for an invalid item.md', () => {
+    const doc = itemDocument(ref, 'just text');
+    expect(doc.title).toBe('SHOP-1-x');
+    expect(doc.rows.find((r) => r.kind === 'notes')?.text).toBe('just text');
+  });
+
+  it('context: text for md/txt, name only for others (S-33 hook)', () => {
+    expect(contextTextKind('a/ticket.MD', 10)).toBe('text');
+    expect(contextTextKind('a/spec.pdf', 10)).toBe('none');
+    expect(contextTextKind('a/huge.txt', 1e9)).toBe('none');
+    const doc = contextDocument({ file: 'f', itemId: 'i', name: 'sub/ticket.md', archived: true, mtime: 0 }, 'text', 'hi');
+    expect(doc.rows.map((r) => r.kind)).toEqual(['title', 'context']);
+    expect(doc.updated).toBe('1970-01-01T00:00:00.000Z');
+  });
+
+  it('project: the display name, or the slug', () => {
+    const r = { file: 'p', slug: 'shop', archived: false };
+    expect(projectDocument(r, '---\nname: Shop\n---\n').name).toBe('Shop');
+    expect(projectDocument(r, 'broken').name).toBe('shop');
   });
 });
