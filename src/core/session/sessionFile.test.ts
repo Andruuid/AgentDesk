@@ -159,6 +159,13 @@ describe('session file format v1', () => {
     expect(parsed.problems.join(' ')).toMatch(expected);
   });
 
+  it('reads a persisted transient status as idle (S-21)', () => {
+    const status = (s: string) => parseSessionHead(`---\nid: a\nstatus: ${s}\n---\n`).meta?.status;
+    expect(status('running')).toBe('idle');
+    expect(status('needs-input')).toBe('idle');
+    expect(status('done')).toBe('done');
+  });
+
   it('reads the front-matter from a truncated head and tolerates hand edits', () => {
     const text = serializeSessionFile(doc([{ kind: 'assistant', text: 'x'.repeat(10_000) }], { summary: 'Done.' }));
     const head = parseSessionHead(text.slice(0, 600));

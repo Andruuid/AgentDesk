@@ -49,6 +49,7 @@
 import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { splitFrontMatter } from '../vault/frontMatter';
+import { persistedStatus } from './statusMachine';
 
 /** Turn kinds of format v1, from docs/provider-events.md. */
 export const TURN_KINDS = ['user', 'assistant', 'tool', 'shell', 'fileEdit', 'permission', 'notice'] as const;
@@ -263,7 +264,8 @@ export function parseSessionHead(textIn: string): ParsedSessionHead {
     title: d.title?.trim() || DEFAULT_TITLE,
     titleSource: d.titleSource,
     provider: d.provider ?? 'copilot',
-    status: d.status ?? 'idle',
+    // S-21: a transient status (running / needs-input) is never valid on disk.
+    status: persistedStatus(d.status),
     created,
     updated: d.updated ?? created,
     archived: d.archived,

@@ -9,6 +9,8 @@
 // session runs in its worktree / repo with the item's context
 // (chat/sessionContext.ts) and gets the header and model picker modules
 // (chat/chatHeaderInfo.ts, chat/modelChoice.ts).
+// S-21: every live panel gets the status module (chat/sessionStatus.ts); a
+// session live in another window opens read-only with a notice.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -34,6 +36,7 @@ import { chooseModel, ModelChoiceModule } from '../chat/modelChoice';
 import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext';
 import { LastEditorTracker } from '../chat/insertAtCursor';
 import { editClosedSession, historyItems, SessionPersistence } from '../chat/sessionPersistence';
+import { SessionStatusModule } from '../chat/sessionStatus';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
@@ -199,9 +202,17 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
     notices.push(`The provider "${meta.provider}" of this session is not available, so it opens read-only.`);
   }
   const doc: SessionDocument = { meta, turns: parsed.turns };
+  // S-21 (several windows, rule 2): a session live in another window opens read-only here.
+  const owner = ctx.statusBus.ownerOf(meta.id);
+  const liveElsewhere = owner && !owner.local;
+  if (liveElsewhere) {
+    notices.push(
+      `This session is live in the window "${owner.folder || 'another window'}", so it opens read-only here. Continue it in that window.`,
+    );
+  }
   let session: AgentSession | undefined;
   let models: ModelInfo[] = [];
-  if (provider && !parsed.problems.length) {
+  if (provider && !parsed.problems.length && !liveElsewhere) {
     try {
       await ctx.catalog.ready();
       const item = meta.workItem ? ctx.catalog.item(meta.workItem) : undefined;
@@ -269,12 +280,17 @@ function openPanel(
       provider,
     );
     controller.register(persistence);
+    const status = new SessionStatusModule(doc, ctx.statusBus, persistence, controller);
+    controller.register(status);
     const registration = ctx.openSessions.add({
       sessionId: doc.meta.id,
       get file() {
         return persistence.file;
       },
       reveal: () => controller.reveal(),
+      active: () => panel.active,
+      focused: () => panel.focused,
+      markDone: () => status.markDone(),
       rename: (title) => persistence.rename(title),
       moveTo: (dir, workItem) => persistence.moveTo(dir, workItem),
     });
@@ -290,6 +306,8 @@ function openPanel(
         return file;
       },
       reveal: () => controller.reveal(),
+      active: () => panel.active,
+      focused: () => panel.focused,
       rename: async (title) => {
         file = (
           await editClosedSession(file, pdeps, (d) => {

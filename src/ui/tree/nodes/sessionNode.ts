@@ -7,7 +7,8 @@ export const OPEN_SESSION_COMMAND = 'agentdesk.openSession';
 
 /**
  * A saved session under its work item or the Inbox, from the catalog
- * (front-matter only, S-19). Clicking opens it. S-21 adds live status.
+ * (front-matter only, S-19). Clicking opens it. S-21: persisted `error` /
+ * `done` here, live status through `applyLiveStatus` (a tree decorator).
  */
 export class SessionNode implements AgentDeskNode {
   static readonly kind = 'session';
@@ -26,8 +27,18 @@ export class SessionNode implements AgentDeskNode {
       item.contextValue = 'session.invalid';
       return item;
     }
-    item.description = formatDate(entry.created);
-    item.iconPath = new vscode.ThemeIcon(entry.status === 'error' ? 'comment-unresolved' : 'comment-discussion');
+    const date = formatDate(entry.created);
+    // Persisted status (S-21): error and done; live status is added by applyLiveStatus.
+    if (entry.status === 'error') {
+      item.description = `error · ${date}`;
+      item.iconPath = new vscode.ThemeIcon('comment-unresolved', new vscode.ThemeColor('problemsErrorIcon.foreground'));
+    } else if (entry.status === 'done') {
+      item.description = `done · ${date}`;
+      item.iconPath = new vscode.ThemeIcon('pass');
+    } else {
+      item.description = date;
+      item.iconPath = new vscode.ThemeIcon('comment-discussion');
+    }
     item.tooltip = [
       entry.title,
       `${entry.provider ?? 'unknown provider'}${entry.model ? ` · ${entry.model}` : ''}`,
@@ -38,6 +49,20 @@ export class SessionNode implements AgentDeskNode {
     item.contextValue = 'session';
     return item;
   }
+}
+
+/** Shows a live status (S-21) on a session's tree item; `owner` names another window. */
+export function applyLiveStatus(item: vscode.TreeItem, status: 'running' | 'needs-input', owner?: string): void {
+  const where = owner ? ` (in ${owner})` : '';
+  const date = typeof item.description === 'string' ? item.description.replace(/^(error|done) · /, '') : '';
+  if (status === 'running') {
+    item.description = `● running${where}${date ? ` · ${date}` : ''}`;
+    item.iconPath = new vscode.ThemeIcon('loading~spin');
+  } else {
+    item.description = `? needs input${where}${date ? ` · ${date}` : ''}`;
+    item.iconPath = new vscode.ThemeIcon('question', new vscode.ThemeColor('notificationsWarningIcon.foreground'));
+  }
+  if (item.contextValue === 'session') item.contextValue = 'session.live';
 }
 
 function formatDate(iso: string): string {
