@@ -9,9 +9,10 @@
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { stringify as stringifyYaml } from 'yaml';
+import { isMap, parseDocument, stringify as stringifyYaml, type Document } from 'yaml';
 import { isSameOrUnder } from '../git/gitGuard';
 import { atomicWrite, type AtomicWriteOptions } from './atomicWrite';
+import { splitFrontMatter } from './frontMatter';
 import type { SharedLock } from './sharedLock';
 import { slugify } from './slug';
 import {
@@ -21,7 +22,7 @@ import {
   serializeVaultConfig,
   type VaultConfig,
 } from './vaultConfig';
-import { PROVIDER_IDS, resolveVaultPath, type ProjectFrontMatter } from './vaultReader';
+import { PROVIDER_IDS, parseProjectFile, resolveVaultPath, type ProjectFrontMatter } from './vaultReader';
 import type { WriteLock } from './writeLock';
 
 export interface VaultWriteDeps {
@@ -101,13 +102,7 @@ export async function createProject(
   }
   const slug = slugify(name);
   if (!slug) throw new VaultWriteError(`"${name}" has no letters or digits to name a folder with.`);
-  for (const repo of cleanRepos(input.repos)) {
-    // Same rule as the git-guard, checked before writing so the vault never
-    // ends up listing a repo that contains it.
-    if (isSameOrUnder(root, resolveVaultPath(repo))) {
-      throw new VaultWriteError(`The vault ${root} is inside the repo ${repo}; pick a vault outside it.`);
-    }
-  }
+  assertReposOutsideVault(root, cleanRepos(input.repos));
   if (await projectExists(root, slug)) throw new ProjectExistsError(slug);
 
   await ensureVaultConfig(root, deps);
@@ -156,6 +151,121 @@ export async function updateVaultConfig(
     await atomicWrite(path.join(root, VAULT_CONFIG_FILE), text, deps.atomic);
     return next;
   });
+}
+
+/** Front-matter fields a patch may set; `undefined` removes the field. */
+export type FrontMatterPatch = Readonly<Record<string, unknown>>;
+
+/**
+ * Applies `patch` to the YAML front-matter of a markdown file and returns the
+ * new text. Pure. The body, BOM, line endings, key order, unknown keys and
+ * YAML comments are kept. Throws VaultWriteError for front-matter that is not
+ * valid YAML or not a mapping, so a broken hand edit is never overwritten.
+ * `fileName` only names the file in error messages. Shared by `project.md`
+ * (S-07) and `item.md` (S-06).
+ */
+export function patchFrontMatter(textIn: string, patch: FrontMatterPatch, fileName = 'the file'): string {
+  const split = splitFrontMatter(textIn);
+  let doc: Document;
+  if (split.frontMatter === undefined) {
+    doc = parseDocument('{}');
+  } else {
+    doc = parseDocument(split.frontMatter);
+    if (doc.errors.length) throw new VaultWriteError(`${fileName} has invalid YAML: ${firstLine(doc.errors[0])}`);
+    if (doc.contents === null) doc = parseDocument('{}');
+    else if (!isMap(doc.contents)) throw new VaultWriteError(`${fileName} front-matter is not a key/value map.`);
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) doc.delete(k);
+    else doc.set(k, v);
+  }
+  if (isMap(doc.contents)) doc.contents.flow = false;
+  const eol = split.eol;
+  const fm = doc.toString({ lineWidth: 0 }).replace(/\n/g, eol);
+  return `${split.bom ? '﻿' : ''}---${eol}${fm}---${eol}${split.body}`;
+}
+
+/** Fields "Edit Project" may change. `undefined` leaves a field as it is; `''` (icon, color) removes it. */
+export interface ProjectPatch {
+  readonly name?: string;
+  readonly icon?: string;
+  readonly color?: string;
+  readonly repos?: readonly string[];
+  readonly defaultProvider?: (typeof PROVIDER_IDS)[number];
+}
+
+/**
+ * Pure part of `updateProject`: validates and applies `patch` to the text of
+ * a `project.md`. The folder slug is never derived from the new name.
+ */
+export function patchProjectText(textIn: string, patch: ProjectPatch, root?: string): string {
+  const fm: Record<string, unknown> = {};
+  if (patch.name !== undefined) {
+    const name = patch.name.trim();
+    if (!name) throw new VaultWriteError('The project name is empty.');
+    fm.name = name;
+  }
+  if (patch.icon !== undefined) fm.icon = patch.icon.trim() || undefined;
+  if (patch.color !== undefined) fm.color = patch.color.trim() || undefined;
+  if (patch.repos !== undefined) {
+    const repos = cleanRepos(patch.repos);
+    if (root) assertReposOutsideVault(root, repos);
+    fm.repos = repos;
+  }
+  if (patch.defaultProvider !== undefined) {
+    if (!PROVIDER_IDS.includes(patch.defaultProvider)) {
+      throw new VaultWriteError(`Unknown provider "${patch.defaultProvider}".`);
+    }
+    fm.defaultProvider = patch.defaultProvider;
+  }
+  const next = patchFrontMatter(textIn, fm, 'project.md');
+  const parsed = parseProjectFile(next);
+  if (!parsed.project) throw new VaultWriteError(`project.md would be invalid: ${parsed.warning}`);
+  return next;
+}
+
+/**
+ * Read-modify-write of `projects/<slug>/project.md` (S-07). Only the fields
+ * in `patch` change; body, comments and unknown keys stay. The folder slug
+ * stays too, whatever the new name. Single-file write: no vault lock.
+ */
+export async function updateProject(
+  root: string,
+  slug: string,
+  patch: ProjectPatch,
+  deps: VaultWriteDeps,
+): Promise<{ file: string; changed: boolean }> {
+  deps.writeLock.assertWritable();
+  const file = path.join(projectDir(root, slug), 'project.md');
+  let current: string;
+  try {
+    current = await fs.readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new VaultWriteError(`The project file ${file} no longer exists.`);
+    }
+    throw err;
+  }
+  const next = patchProjectText(current, patch, root);
+  if (next === current) return { file, changed: false };
+  deps.writeLock.assertWritable();
+  await atomicWrite(file, next, deps.atomic);
+  return { file, changed: true };
+}
+
+function assertReposOutsideVault(root: string, repos: readonly string[]): void {
+  for (const repo of repos) {
+    // Same rule as the git-guard, checked before writing so the vault never
+    // ends up listing a repo that contains it.
+    if (isSameOrUnder(root, resolveVaultPath(repo))) {
+      throw new VaultWriteError(`The vault ${root} is inside the repo ${repo}; pick a vault outside it.`);
+    }
+  }
+}
+
+function firstLine(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.split(/\r?\n/, 1)[0] ?? msg;
 }
 
 function cleanRepos(repos: readonly string[] | undefined): string[] {

@@ -20,12 +20,12 @@
 
 import { promises as fs, type Dirent } from 'node:fs';
 import * as path from 'node:path';
-import { isMap, parseDocument, stringify as stringifyYaml, type Document } from 'yaml';
+import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { atomicWrite, isAtomicTempFile } from './atomicWrite';
 import { splitFrontMatter } from './frontMatter';
 import { itemFolderName, uniqueName } from './slug';
-import { projectDir, VaultWriteError, type VaultWriteDeps } from './vaultWriter';
+import { patchFrontMatter, projectDir, VaultWriteError, type VaultWriteDeps } from './vaultWriter';
 
 export const ITEM_FILE = 'item.md';
 export const ITEMS_DIR = 'items';
@@ -267,24 +267,7 @@ export async function createItem(
  * not a mapping, so a broken hand edit is never overwritten.
  */
 export function patchItemText(textIn: string, patch: ItemPatch): string {
-  const split = splitFrontMatter(textIn);
-  let doc: Document;
-  if (split.frontMatter === undefined) {
-    doc = parseDocument('{}');
-  } else {
-    doc = parseDocument(split.frontMatter);
-    if (doc.errors.length) throw new VaultWriteError(`item.md has invalid YAML: ${firstLine(doc.errors[0])}`);
-    if (doc.contents === null) doc = parseDocument('{}');
-    else if (!isMap(doc.contents)) throw new VaultWriteError('item.md front-matter is not a key/value map.');
-  }
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) doc.delete(k);
-    else doc.set(k, v);
-  }
-  if (isMap(doc.contents)) doc.contents.flow = false;
-  const fm = doc.toString({ lineWidth: 0 }).replace(/\n/g, split.eol);
-  const eol = split.eol;
-  return `${split.bom ? '﻿' : ''}---${eol}${fm}---${eol}${split.body}`;
+  return patchFrontMatter(textIn, patch, 'item.md');
 }
 
 /**

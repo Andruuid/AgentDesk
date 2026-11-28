@@ -6,7 +6,16 @@ import { SharedLock } from './sharedLock';
 import { slugify } from './slug';
 import { DEFAULT_PHASES, parseVaultConfig, readVaultConfig } from './vaultConfig';
 import { listProjects } from './vaultReader';
-import { ProjectExistsError, createProject, updateVaultConfig, type VaultWriteDeps } from './vaultWriter';
+import {
+  ProjectExistsError,
+  VaultWriteError,
+  createProject,
+  patchFrontMatter,
+  patchProjectText,
+  updateProject,
+  updateVaultConfig,
+  type VaultWriteDeps,
+} from './vaultWriter';
 import { VaultLockedError, WriteLock } from './writeLock';
 
 let tmp: string;
@@ -124,5 +133,109 @@ describe('slugify', () => {
     expect(slugify('CON')).toBe('con-project');
     expect(slugify('***')).toBe('');
     expect(slugify('a'.repeat(80))).toHaveLength(60);
+  });
+});
+
+describe('updateProject (S-07)', () => {
+  const HAND = [
+    '---',
+    '# hand-written comment',
+    'name: Shop Backend',
+    'icon: package',
+    'color: orange',
+    'repos:',
+    '  - C:\\code\\shop',
+    'defaultProvider: copilot',
+    'owner: team-a # unknown key',
+    '---',
+    '',
+    '# Notes',
+    '',
+    'Hand-written body  with trailing spaces   ',
+    '--- not a fence',
+    '',
+  ];
+
+  async function writeHand(eol: '\n' | '\r\n'): Promise<string> {
+    const dir = path.join(root, 'projects', 'shop-backend');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'project.md');
+    await fs.writeFile(file, HAND.join(eol));
+    return file;
+  }
+
+  function bodyOf(text: string, eol: string): string {
+    const marker = `${eol}---${eol}`;
+    return text.slice(text.indexOf(marker) + marker.length);
+  }
+
+  it.each(['\n', '\r\n'] as const)('keeps the body, comments and unknown keys byte-for-byte (eol %j)', async (eol) => {
+    const file = await writeHand(eol);
+    const before = await fs.readFile(file, 'utf8');
+    const result = await updateProject(
+      root,
+      'shop-backend',
+      {
+        name: 'Shop API',
+        icon: '🛒',
+        color: 'teal',
+        repos: ['C:\\code\\shop', ' D:\\api '],
+        defaultProvider: 'claude-code',
+      },
+      deps(),
+    );
+    expect(result.changed).toBe(true);
+    const after = await fs.readFile(file, 'utf8');
+    expect(bodyOf(after, eol)).toBe(bodyOf(before, eol));
+    expect(after).toContain('# hand-written comment');
+    expect(after).toContain('owner: team-a # unknown key');
+    if (eol === '\r\n') expect(after.replace(/\r\n/g, '')).not.toContain('\n');
+
+    const [project] = await listProjects(root);
+    expect(project?.slug).toBe('shop-backend');
+    expect(project?.project).toMatchObject({
+      name: 'Shop API',
+      icon: '🛒',
+      color: 'teal',
+      repos: ['C:\\code\\shop', 'D:\\api'],
+      defaultProvider: 'claude-code',
+      owner: 'team-a',
+    });
+  });
+
+  it('keeps the folder slug when the name changes', async () => {
+    await createProject(root, SHOP, deps());
+    await updateProject(root, 'shop-backend', { name: 'Totally Different' }, deps());
+    expect(await fs.readdir(path.join(root, 'projects'))).toEqual(['shop-backend']);
+    expect((await listProjects(root))[0]).toMatchObject({ slug: 'shop-backend', name: 'Totally Different' });
+  });
+
+  it('changes only patched fields; empty icon/color removes them; same values write nothing', async () => {
+    await createProject(root, SHOP, deps());
+    await updateProject(root, 'shop-backend', { icon: '', color: '' }, deps());
+    const [p] = await listProjects(root);
+    expect(p?.project?.icon).toBeUndefined();
+    expect(p?.project?.color).toBeUndefined();
+    expect(p?.project?.repos).toEqual([...SHOP.repos]);
+    expect((await updateProject(root, 'shop-backend', { name: 'Shop Backend' }, deps())).changed).toBe(false);
+  });
+
+  it('refuses a locked vault, an empty name, a repo containing the vault and broken YAML', async () => {
+    const file = await writeHand('\n');
+    await expect(updateProject(root, 'shop-backend', { name: 'x' }, deps({ locked: true }))).rejects.toBeInstanceOf(
+      VaultLockedError,
+    );
+    await expect(updateProject(root, 'shop-backend', { name: '  ' }, deps())).rejects.toBeInstanceOf(VaultWriteError);
+    await expect(updateProject(root, 'shop-backend', { repos: [tmp] }, deps())).rejects.toThrow(/inside the repo/);
+    await expect(updateProject(root, 'nope', { name: 'x' }, deps())).rejects.toThrow(/no longer exists/);
+    await fs.writeFile(file, '---\nname: [broken\n---\nbody');
+    await expect(updateProject(root, 'shop-backend', { name: 'x' }, deps())).rejects.toThrow(/invalid YAML/);
+    expect(await fs.readFile(file, 'utf8')).toBe('---\nname: [broken\n---\nbody');
+  });
+
+  it('patchFrontMatter keeps a BOM and adds front-matter to a file without one', () => {
+    expect(patchFrontMatter('\uFEFF---\na: 1\n---\nbody', { b: 2 })).toBe('\uFEFF---\na: 1\nb: 2\n---\nbody');
+    expect(patchFrontMatter('just body\n', { name: 'X' })).toBe('---\nname: X\n---\njust body\n');
+    expect(() => patchProjectText('---\nname: A\n---\n', { defaultProvider: 'nope' as never })).toThrow(/provider/);
   });
 });
