@@ -209,7 +209,8 @@ export function buildItemFile(input: NewItemInput, now: Date = new Date()): stri
 
 /**
  * Creates `projects/<slug>/items/<KEY-title>/` with `item.md`, `context/` and
- * `sessions/`. An existing folder of that name (any case) gets `-2`, `-3`, ….
+ * `sessions/`. An existing folder of that name (any case, live or archived)
+ * gets `-2`, `-3`, ….
  */
 export async function createItem(
   root: string,
@@ -232,7 +233,9 @@ export async function createItem(
 
   const parent = itemsDir(root, projectSlug);
   await fs.mkdir(parent, { recursive: true });
-  const taken = new Set(await fs.readdir(parent));
+  // S-15: an archived item keeps its folder name (and id), so don't reuse one.
+  const archived = path.join(root, 'archive', 'projects', projectSlug, ITEMS_DIR);
+  const taken = new Set([...(await fs.readdir(parent)), ...(await fs.readdir(archived).catch(() => [] as string[]))]);
   let folder: string;
   for (;;) {
     folder = uniqueName(base, taken);

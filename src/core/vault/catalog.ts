@@ -11,6 +11,14 @@
 // see sessionRepo), keyed by `pathKey(file)`. Loaded with the items; watcher
 // batches re-list one `sessions/` folder or re-read one file.
 //
+// Archive (S-15): everything under `archive/` (see archiveRepo for the
+// layout) is loaded too. Archived items and sessions sit in the same maps
+// with `archived: true` (search, board "show archived", the Archive tree
+// node); archived projects are kept apart (`archivedProjects()`), so
+// `projects()` lists live projects only. An archived item keeps its id; if a
+// live item has the same id, the live one wins. Watcher batches under
+// `archive/` re-read the affected archived project, item or sessions folder.
+//
 // Extension points (later slices):
 // - A persistent cache can seed `load` from disk before the rescan without
 //   touching consumers: they only see `ready()`, the getters and `onDidChange`.
@@ -18,6 +26,16 @@
 // All mutations run on one serial queue; a newer `load` supersedes queued work.
 
 import * as path from 'node:path';
+import {
+  ARCHIVE_DIR,
+  archiveRoot,
+  isInArchive,
+  loadArchive,
+  loadArchivedItem,
+  loadArchivedProject,
+  loadArchivedSessions,
+  readArchivedSession,
+} from './archiveRepo';
 import { isAtomicTempFile } from './atomicWrite';
 import type { FileChange } from './changeBatcher';
 import {
@@ -70,6 +88,8 @@ export interface CatalogChange {
   readonly sessions?: EntityDelta;
   /** True when `labels[]` of `agentdesk.json` changed. */
   readonly labels?: true;
+  /** Present when at least one archived project (S-15) was added, changed or removed. */
+  readonly archivedProjects?: EntityDelta;
 }
 
 export interface CatalogDisposable {
@@ -107,6 +127,10 @@ export interface CatalogReader {
    * missing; the last valid list is kept while the file is invalid.
    */
   labels(): readonly Label[];
+  /** S-15: projects archived as a whole (`archive/projects/<slug>/project.md`), sorted by name. */
+  archivedProjects(): readonly ProjectEntry[];
+  /** S-15: one archived project by slug. */
+  archivedProject(slug: string): ProjectEntry | undefined;
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable;
 }
 
@@ -118,6 +142,8 @@ interface State {
   /** By pathKey(file). */
   readonly sessions: Map<string, SessionEntry>;
   readonly labels: readonly Label[];
+  /** S-15: by slug. */
+  readonly archivedProjects: Map<string, ProjectEntry>;
 }
 
 const INBOX_KEY = '';
@@ -135,6 +161,8 @@ export class Catalog implements CatalogReader {
   private sessionGroups: Map<string, readonly SessionEntry[]> | undefined;
   private allSessionsList: readonly SessionEntry[] | undefined;
   private sessionIds: Map<string, SessionEntry> | undefined;
+  private archivedBySlug = new Map<string, ProjectEntry>();
+  private archivedSorted: readonly ProjectEntry[] | undefined;
   private queue: Promise<void> = Promise.resolve();
   private generation = 0;
   private loadedOnce = false;
@@ -231,6 +259,15 @@ export class Catalog implements CatalogReader {
     return this.labelList;
   }
 
+  archivedProjects(): readonly ProjectEntry[] {
+    this.archivedSorted ??= [...this.archivedBySlug.values()].sort(compareProjects);
+    return this.archivedSorted;
+  }
+
+  archivedProject(slug: string): ProjectEntry | undefined {
+    return this.archivedBySlug.get(slug);
+  }
+
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -282,30 +319,35 @@ export class Catalog implements CatalogReader {
         items: new Map(this.byItem),
         sessions: new Map(this.bySession),
         labels,
+        archivedProjects: new Map(this.archivedBySlug),
       };
+      const isLive = (p: string): boolean => !isInArchive(root, p);
       for (const [slug, entry] of projects) {
         if (entry) next.projects.set(slug, entry);
         else next.projects.delete(slug);
       }
       for (const [slug, list] of itemLists) {
-        for (const [id, item] of next.items) if (item.projectSlug === slug) next.items.delete(id);
+        for (const [id, item] of next.items) if (item.projectSlug === slug && isLive(item.dir)) next.items.delete(id);
         for (const item of list) next.items.set(item.id, item);
       }
       for (const [id, entry] of items) {
         const [slug] = splitId(id);
         if (plan.itemLists.has(slug)) continue; // already re-listed above
         if (entry) next.items.set(id, entry);
-        else next.items.delete(id);
+        else if (isLive(next.items.get(id)?.dir ?? '')) next.items.delete(id);
       }
       // Items of a project that is gone go with it.
-      for (const [id, item] of next.items) if (!next.projects.has(item.projectSlug)) next.items.delete(id);
+      for (const [id, item] of next.items) {
+        if (!next.projects.has(item.projectSlug) && isLive(item.dir)) next.items.delete(id);
+      }
 
       // Sessions: whole folders (new items, re-listed projects) or single files.
       const dirs = new Map<string, SessionLocation>();
       for (const loc of plan.sessionDirs) dirs.set(pathKey(loc.dir), loc);
       const relisted = new Set([...plan.itemLists, ...plan.projects]);
       for (const item of next.items.values()) {
-        if (relisted.has(item.projectSlug) && !this.byItem.has(item.id)) {
+        const prev = this.byItem.get(item.id);
+        if (relisted.has(item.projectSlug) && isLive(item.dir) && (!prev || !isLive(prev.dir))) {
           const loc = { dir: itemSessionsDir(item.dir), itemId: item.id };
           dirs.set(pathKey(loc.dir), loc);
         }
@@ -323,7 +365,13 @@ export class Catalog implements CatalogReader {
         else next.sessions.delete(pathKey(f.file));
       }
       // Sessions of an item that is gone go with it.
-      for (const [key, s] of next.sessions) if (s.itemId && !next.items.has(s.itemId)) next.sessions.delete(key);
+      for (const [key, s] of next.sessions) {
+        if (s.itemId && !next.items.has(s.itemId) && isLive(s.file)) next.sessions.delete(key);
+      }
+      if (plan.archive) {
+        await this.applyArchive(root, plan.archive, next);
+        if (gen !== this.generation) return;
+      }
       this.commit(root, this._exists, next, false);
     });
   }
@@ -343,21 +391,26 @@ export class Catalog implements CatalogReader {
     ]);
     const items = itemLists.flat();
     if (gen !== this.generation) return;
-    const sessions = exists
-      ? await loadSessionDirs([
-          { dir: inboxSessionsDir(root), itemId: undefined },
-          ...items.map((i) => ({ dir: itemSessionsDir(i.dir), itemId: i.id })),
+    const [sessions, archived] = exists
+      ? await Promise.all([
+          loadSessionDirs([
+            { dir: inboxSessionsDir(root), itemId: undefined },
+            ...items.map((i) => ({ dir: itemSessionsDir(i.dir), itemId: i.id })),
+          ]),
+          loadArchive(root),
         ])
-      : [];
+      : [[], { projects: [], items: [], sessions: [] }];
     if (gen !== this.generation) return;
     this.commit(
       root,
       exists,
       {
         projects: new Map(list.map((p) => [p.slug, p])),
-        items: new Map(items.map((i) => [i.id, i])),
-        sessions: new Map(sessions.map((s) => [pathKey(s.file), s])),
+        // Live after archived: a live item wins over an archived one with the same id.
+        items: new Map([...archived.items, ...items].map((i) => [i.id, i])),
+        sessions: new Map([...archived.sessions, ...sessions].map((s) => [pathKey(s.file), s])),
         labels,
+        archivedProjects: new Map(archived.projects.map((p) => [p.slug, p])),
       },
       root !== this._root,
     );
@@ -375,8 +428,73 @@ export class Catalog implements CatalogReader {
     return keepOnError ? this.labelList : [];
   }
 
+  /** Applies the `archive/` part of a watcher batch (S-15) to `next`. */
+  private async applyArchive(root: string, sub: 'full' | ChangePlan, next: State): Promise<void> {
+    const inArchive = (p: string): boolean => isInArchive(root, p);
+    const putItem = (item: ItemEntry): void => {
+      const cur = next.items.get(item.id);
+      if (!cur || inArchive(cur.dir)) next.items.set(item.id, item);
+    };
+    const dropSessionsBelow = (dir: string): void => {
+      const base = pathKey(dir) + path.sep;
+      for (const key of [...next.sessions.keys()]) if (key.startsWith(base)) next.sessions.delete(key);
+    };
+    if (sub === 'full') {
+      const snap = await loadArchive(root);
+      next.archivedProjects.clear();
+      for (const p of snap.projects) next.archivedProjects.set(p.slug, p);
+      for (const [id, i] of next.items) if (inArchive(i.dir)) next.items.delete(id);
+      dropSessionsBelow(archiveRoot(root));
+      snap.items.forEach(putItem);
+      for (const s of snap.sessions) next.sessions.set(pathKey(s.file), s);
+      return;
+    }
+    const trees = new Set([...sub.projects, ...sub.itemLists]);
+    const itemTrees = new Set([...sub.items].filter((id) => !trees.has(splitId(id)[0])));
+    const covered = (id: string | undefined): boolean =>
+      id !== undefined && (trees.has(splitId(id)[0]) || itemTrees.has(id));
+    const dirs = [...sub.sessionDirs].filter((loc) => !covered(loc.itemId));
+    const dirKeys = new Set(dirs.map((d) => pathKey(d.dir)));
+    const files = [...sub.sessionFiles].filter((f) => !covered(f.itemId) && !dirKeys.has(pathKey(f.dir)));
+    const [projectTrees, itemTreeList, dirSessions, singles] = await Promise.all([
+      Promise.all([...trees].map(async (slug) => [slug, await loadArchivedProject(root, slug)] as const)),
+      Promise.all(
+        [...itemTrees].map(async (id) => {
+          const [slug, folder] = splitId(id);
+          return [id, await loadArchivedItem(root, slug, folder)] as const;
+        }),
+      ),
+      loadArchivedSessions(dirs),
+      mapLimit(files, READ_CONCURRENCY, async (f) => [f, await readArchivedSession(f.file, f.itemId)] as const),
+    ]);
+    const aroot = archiveRoot(root);
+    for (const [slug, tree] of projectTrees) {
+      if (tree.project) next.archivedProjects.set(slug, tree.project);
+      else next.archivedProjects.delete(slug);
+      for (const [id, i] of next.items) if (i.projectSlug === slug && inArchive(i.dir)) next.items.delete(id);
+      dropSessionsBelow(path.join(aroot, 'projects', slug));
+      tree.items.forEach(putItem);
+      for (const s of tree.sessions) next.sessions.set(pathKey(s.file), s);
+    }
+    for (const [id, tree] of itemTreeList) {
+      const [slug, folder] = splitId(id);
+      const cur = next.items.get(id);
+      if (cur && inArchive(cur.dir)) next.items.delete(id);
+      dropSessionsBelow(path.join(aroot, 'projects', slug, ITEMS_DIR, folder));
+      tree.items.forEach(putItem);
+      for (const s of tree.sessions) next.sessions.set(pathKey(s.file), s);
+    }
+    for (const [key, s] of [...next.sessions]) if (dirKeys.has(pathKey(s.dir))) next.sessions.delete(key);
+    for (const s of dirSessions) next.sessions.set(pathKey(s.file), s);
+    for (const [f, entry] of singles) {
+      if (entry) next.sessions.set(pathKey(f.file), entry);
+      else next.sessions.delete(pathKey(f.file));
+    }
+  }
+
   private commit(root: string, exists: boolean, next: State, reset: boolean): void {
     const projects = diff(this.bySlug, next.projects);
+    const archivedProjects = diff(this.archivedBySlug, next.archivedProjects);
     const items = diff(this.byItem, next.items);
     const sessions = diff(this.bySession, next.sessions);
     const vaultExistsChanged = exists !== this._exists;
@@ -387,6 +505,8 @@ export class Catalog implements CatalogReader {
     this.bySlug = next.projects;
     this.byItem = next.items;
     this.bySession = next.sessions;
+    this.archivedBySlug = next.archivedProjects;
+    if (archivedProjects) this.archivedSorted = undefined;
     if (sessions) {
       this.sessionGroups = undefined;
       this.allSessionsList = undefined;
@@ -397,7 +517,7 @@ export class Catalog implements CatalogReader {
       this.itemsByProject = undefined;
       this.allItemsList = undefined;
     }
-    if (!reset && !vaultExistsChanged && !projects && !items && !sessions && !labels) return;
+    if (!reset && !vaultExistsChanged && !projects && !items && !sessions && !labels && !archivedProjects) return;
     this.emit({
       root,
       reset,
@@ -406,6 +526,7 @@ export class Catalog implements CatalogReader {
       ...(items ? { items } : {}),
       ...(sessions ? { sessions } : {}),
       ...(labels ? { labels: true as const } : {}),
+      ...(archivedProjects ? { archivedProjects } : {}),
     });
   }
 
@@ -445,6 +566,11 @@ export interface ChangePlan {
   readonly sessionFiles: Set<SessionLocation & { readonly file: string }>;
   /** True when `agentdesk.json` must be re-read (labels). */
   config: boolean;
+  /**
+   * S-15: work below `archive/`, planned like the live layout with
+   * `archive/` as the root ('full' = re-read the whole archive).
+   */
+  archive?: 'full' | ChangePlan;
 }
 
 /**
@@ -461,6 +587,7 @@ export interface ChangePlan {
  * - `…/<folder>/item.md`: that item only
  * - `…/<folder>/sessions`, `inbox`, `inbox/sessions`: re-list that sessions folder
  * - `…/sessions/<file>.md`: that session file only
+ * - `archive/…` (S-15): the same rules below `archive/`, in `plan.archive`
  */
 export function planChanges(root: string, changes: readonly FileChange[]): 'full' | 'ignore' | ChangePlan {
   const plan: ChangePlan = {
@@ -471,6 +598,7 @@ export function planChanges(root: string, changes: readonly FileChange[]): 'full
     sessionFiles: new Set(),
     config: false,
   };
+  const archived: FileChange[] = [];
   for (const change of changes) {
     if (isAtomicTempFile(change.path)) continue;
     const rel = path.relative(root, change.path);
@@ -479,6 +607,10 @@ export function planChanges(root: string, changes: readonly FileChange[]): 'full
     if (parts.length === 0) return 'full';
     if (parts.length === 1 && parts[0]!.toLowerCase() === VAULT_CONFIG_FILE) {
       plan.config = true;
+      continue;
+    }
+    if (parts[0] === ARCHIVE_DIR) {
+      archived.push(change);
       continue;
     }
     if (parts[0] === INBOX_DIR) {
@@ -509,9 +641,17 @@ export function planChanges(root: string, changes: readonly FileChange[]): 'full
       }
     }
   }
-  const any =
-    plan.projects.size || plan.itemLists.size || plan.items.size || plan.sessionDirs.size || plan.sessionFiles.size || plan.config;
+  if (archived.length) {
+    const sub = planChanges(archiveRoot(root), archived);
+    if (sub !== 'ignore' && sub !== 'full') sub.config = false; // agentdesk.json lives at the vault root only
+    if (sub === 'full' || (sub !== 'ignore' && !isEmptyPlan(sub))) plan.archive = sub;
+  }
+  const any = !isEmptyPlan(plan) || plan.config || plan.archive !== undefined;
   return any ? plan : 'ignore';
+}
+
+function isEmptyPlan(p: ChangePlan): boolean {
+  return !(p.projects.size || p.itemLists.size || p.items.size || p.sessionDirs.size || p.sessionFiles.size);
 }
 
 /** Session entries of several folders, reading at most READ_CONCURRENCY files at once. */

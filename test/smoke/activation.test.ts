@@ -41,6 +41,9 @@ describe('AgentDesk activation', () => {
       'agentdesk.openItem',
       'agentdesk.addContextFiles',
       'agentdesk.pinToWorkItem',
+      'agentdesk.archive',
+      'agentdesk.restore',
+      'agentdesk.runAutoArchive',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

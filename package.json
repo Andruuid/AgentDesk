@@ -158,6 +158,23 @@
         "title": "Pin to Work Item",
         "category": "AgentDesk",
         "icon": "$(pin)"
+      },
+      {
+        "command": "agentdesk.archive",
+        "title": "Archive",
+        "category": "AgentDesk",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "agentdesk.restore",
+        "title": "Restore",
+        "category": "AgentDesk",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "agentdesk.runAutoArchive",
+        "title": "Run Auto-Archive Now",
+        "category": "AgentDesk"
       }
     ],
     "menus": {
@@ -263,6 +280,21 @@
           "command": "agentdesk.addContextFiles",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "3_context@0"
+        },
+        {
+          "command": "agentdesk.archive",
+          "when": "view == agentdesk.tree && viewItem =~ /^(project|item|session)(.invalid)?$/",
+          "group": "8_archive@0"
+        },
+        {
+          "command": "agentdesk.restore",
+          "when": "view == agentdesk.tree && viewItem =~ /^archive.(project|item|session)$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "agentdesk.restore",
+          "when": "view == agentdesk.tree && viewItem =~ /^archive.(project|item|session)$/",
+          "group": "8_archive@0"
         }
       ],
       "explorer/context": [
@@ -341,6 +373,13 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show a notification with \"Open\" when a session whose chat panel is hidden or not focused finishes or needs input. A project can turn them off with `notify: false` in its `project.md`."
+        },
+        "agentdesk.autoArchiveDays": {
+          "type": "integer",
+          "default": 14,
+          "minimum": 0,
+          "scope": "window",
+          "markdownDescription": "Work items in the Done phase for longer than this many days are moved to the archive once a day (with an Undo). `0` turns auto-archive off."
         }
       }
     },
