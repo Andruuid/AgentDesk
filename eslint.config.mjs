@@ -5,7 +5,7 @@ import prettier from 'eslint-config-prettier';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'out/**', 'node_modules/**', 'spikes/**', 'coverage/**', '.vscode-test/**', '.claude/**'] },
+  { ignores: ['dist/**', 'out/**', 'node_modules/**', 'spikes/**', 'coverage/**', '.vscode-test/**', '.claude/**', 'AgentDeskMinimal/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

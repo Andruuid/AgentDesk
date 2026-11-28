@@ -1,0 +1,6 @@
+# Allow-list: only the bundles and the manifest ship.
+**
+!dist/extension.js
+!dist/webview/**
+!package.json
+!README.md

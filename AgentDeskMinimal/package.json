@@ -1,0 +1,109 @@
+{
+  "name": "agentdesk-minimal",
+  "displayName": "AgentDesk Minimal",
+  "description": "Prototype: a kanban board over the agent sessions VS Code's Agents window and the CLIs keep on disk.",
+  "version": "0.0.1",
+  "publisher": "agentdesk-dev",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentdeskMinimal.openBoard",
+        "title": "Open Board",
+        "category": "AgentDesk Minimal",
+        "icon": "$(project)"
+      },
+      {
+        "command": "agentdeskMinimal.refresh",
+        "title": "Refresh Sessions",
+        "category": "AgentDesk Minimal",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentdeskMinimal.diagnose",
+        "title": "Diagnose (log what this window offers)",
+        "category": "AgentDesk Minimal"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentdeskMinimal",
+          "title": "AgentDesk Minimal",
+          "icon": "$(project)"
+        }
+      ]
+    },
+    "views": {
+      "agentdeskMinimal": [
+        {
+          "type": "webview",
+          "id": "agentdeskMinimal.board",
+          "name": "Board"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentdeskMinimal.openBoard",
+          "when": "view == agentdeskMinimal.board",
+          "group": "navigation"
+        },
+        {
+          "command": "agentdeskMinimal.refresh",
+          "when": "view == agentdeskMinimal.board",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AgentDesk Minimal",
+      "properties": {
+        "agentdeskMinimal.maxAgeDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "Show sessions changed within this many days."
+        },
+        "agentdeskMinimal.claudeSessionScheme": {
+          "type": "string",
+          "default": "agent-host-claude",
+          "description": "URI scheme used to open a Claude Code session in the Agents window (prototype: we are finding out which works)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs && vite build --config webview/vite.config.mts",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p webview",
+    "test": "vitest run",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@types/node": "~22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "~1.146.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "@vscode/vsce": "^3.6.7",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.0",
+    "vitest": "^4.1.2"
+  }
+}
