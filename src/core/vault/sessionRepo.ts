@@ -57,6 +57,8 @@ export interface SessionEntry {
   readonly titleSource: 'auto' | 'manual';
   readonly provider: string | undefined;
   readonly model: string | undefined;
+  /** S-37: front-matter `billing` as recorded (absent in older files: `sessionBilling` infers it). */
+  readonly billing?: string;
   readonly status: string;
   readonly created: string;
   readonly updated: string;
@@ -138,6 +140,7 @@ export async function readSessionEntry(file: string, itemIdOf: string | undefine
     titleSource: m.titleSource,
     provider: m.provider,
     model: m.model,
+    ...(m.billing ? { billing: m.billing } : {}),
     status: m.status,
     created: m.created,
     updated: m.updated,

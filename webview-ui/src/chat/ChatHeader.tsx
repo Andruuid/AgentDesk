@@ -3,10 +3,12 @@
 // with a model picker when the provider lists models. Picking a model
 // applies to the next message; "Make project default" writes the project's
 // `defaultModel`. S-26: "Wrap Up" (summary into the session and the item's
-// handoff.md), shown when the provider can summarize.
+// handoff.md), shown when the provider can summarize. S-37: a billing
+// badge, "Billed: Anthropic" / "Billed: Copilot plan" ("(inferred)" for
+// older sessions whose route was guessed from their provider).
 
 import { useEffect, useState } from 'react';
-import type { ChatHeaderInfo } from '../../../src/shared/protocol/chat';
+import type { BillingView, ChatHeaderInfo } from '../../../src/shared/protocol/chat';
 import type { ModelsState } from './chatReducer';
 
 type ThemeKind = 'light' | 'dark' | 'highContrast' | 'highContrastLight';
@@ -33,6 +35,8 @@ function useThemeKind(): ThemeKind {
 export interface ChatHeaderProps {
   title?: string;
   providerLabel?: string;
+  /** S-37; undefined = no badge (test provider). */
+  billing?: BillingView;
   header: ChatHeaderInfo;
   models?: ModelsState;
   status: 'idle' | 'running' | 'error';
@@ -42,6 +46,23 @@ export interface ChatHeaderProps {
   /** S-26; undefined = no Wrap Up button. */
   wrapUp?: { available: boolean; running: boolean };
   onWrapUp?(): void;
+}
+
+export function billingText(b: BillingView): string {
+  return `Billed: ${b.route === 'anthropic' ? 'Anthropic' : 'Copilot plan'}${b.inferred ? ' (inferred)' : ''}`;
+}
+
+function BillingBadge({ billing }: { billing: BillingView }) {
+  const title =
+    billing.route === 'anthropic'
+      ? 'This session runs on Claude Code and is billed to your Anthropic account (claude.ai plan or API key).'
+      : 'This session runs on GitHub Copilot and counts against your Copilot plan.';
+  const inferred = billing.inferred ? ' Older session: the route was inferred from its provider.' : '';
+  return (
+    <span className={`chat-billing chat-billing-${billing.route}`} title={title + inferred} data-testid="billing-badge">
+      {billingText(billing)}
+    </span>
+  );
 }
 
 export function ChatHeader(p: ChatHeaderProps) {
@@ -78,6 +99,7 @@ export function ChatHeader(p: ChatHeaderProps) {
       <div className="chat-header-row">
         <span className="chat-title">{p.title ?? 'New session'}</span>
         {p.providerLabel && <span className="chat-provider">{p.providerLabel}</span>}
+        {p.billing && <BillingBadge billing={p.billing} />}
         {models && models.options.length > 0 && !p.readOnly ? (
           <select
             className="chat-model"

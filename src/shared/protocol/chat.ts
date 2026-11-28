@@ -245,6 +245,10 @@ export const vaultCopySchema = z.strictObject({
 });
 export type VaultCopyView = z.infer<typeof vaultCopySchema>;
 
+/** The header's billing badge (S-37). */
+export const billingSchema = z.strictObject({ route: z.enum(['copilot', 'anthropic']), inferred: z.boolean() });
+export type BillingView = z.infer<typeof billingSchema>;
+
 export const modelOptionSchema = z.strictObject({ id: z.string(), label: z.string() });
 export type ModelOption = z.infer<typeof modelOptionSchema>;
 
@@ -259,6 +263,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     history: z.array(historyItemSchema).optional(),
     /** No input: the file is broken or no provider can resume it (S-19). */
     readOnly: z.boolean().optional(),
+    /** S-37: who pays for the session; `inferred` = older file, guessed from its provider. */
+    billing: billingSchema.optional(),
   }),
   /** The session got a new title (auto-title or rename, S-19). */
   z.strictObject({ type: z.literal('title'), title: z.string() }),

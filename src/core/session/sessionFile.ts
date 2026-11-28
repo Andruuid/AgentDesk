@@ -20,8 +20,16 @@
 //   archived: false
 //   filesTouched: []
 //   summary: null
+//   billing: copilot      (S-37: copilot | anthropic, from the provider at creation)
 //   (optional: providerSessionId — the SDK's own session id, written by S-36
-//   once known, resumed on reopen; billing (S-37); unknown keys are kept)
+//   once known, resumed on reopen; unknown keys are kept)
+//
+// S-37 `billing`: who pays for the session (`copilot` = the Copilot plan,
+// `anthropic` = the user's Anthropic account through Claude Code). Written
+// when the session is created and never changed: a session never switches
+// billing route on resume. Files from before S-37 have none; readers infer
+// it from `provider` (`sessionBilling`, marked inferred) and it is not
+// written back, so the inference stays visible.
 //   ---
 //
 //   # Analyse discount rules
@@ -152,7 +160,7 @@ export interface SessionMeta {
   summary?: string;
   /** The SDK's own session id (Copilot SDK / Claude); absent for vscode.lm. */
   providerSessionId?: string;
-  /** `copilot` | `anthropic` (S-37). */
+  /** `copilot` | `anthropic` (S-37); absent in older files (see `sessionBilling`). */
   billing?: string;
   /** Unknown front-matter keys, written back after the known ones. */
   extra: Record<string, unknown>;
@@ -222,6 +230,48 @@ const metaSchema = z
   })
   .loose();
 
+// ---------------------------------------------------------------- billing (S-37)
+
+export type BillingRoute = 'copilot' | 'anthropic';
+
+/** The billing route of a provider id; undefined for test doubles and unknown providers. */
+export function billingForProvider(provider: string | undefined): BillingRoute | undefined {
+  if (provider === 'copilot') return 'copilot';
+  if (provider === 'claude-code') return 'anthropic';
+  return undefined;
+}
+
+export interface SessionBilling {
+  route: BillingRoute;
+  /** True when the file has no (valid) `billing` and it was inferred from `provider`. */
+  inferred: boolean;
+}
+
+/** A session's billing route: the recorded one, else inferred from its provider. */
+export function sessionBilling(meta: { billing?: string; provider?: string }): SessionBilling | undefined {
+  const recorded = meta.billing?.trim().toLowerCase();
+  if (recorded === 'copilot' || recorded === 'anthropic') return { route: recorded, inferred: false };
+  const route = billingForProvider(meta.provider);
+  return route ? { route, inferred: true } : undefined;
+}
+
+/** "Billed: Anthropic" / "Billed: Copilot plan (inferred)". */
+export function billingLabel(b: SessionBilling): string {
+  return `Billed: ${b.route === 'anthropic' ? 'Anthropic' : 'Copilot plan'}${b.inferred ? ' (inferred)' : ''}`;
+}
+
+/**
+ * Why `providerId` must not continue this session (it would bill another
+ * route than the session's), or undefined when it may.
+ */
+export function billingMismatch(meta: { billing?: string; provider?: string }, providerId: string): string | undefined {
+  const b = sessionBilling(meta);
+  const next = billingForProvider(providerId);
+  if (!b || !next || b.route === next) return undefined;
+  const to = b.route === 'anthropic' ? 'Anthropic' : 'the Copilot plan';
+  return `This session is billed to ${to}${b.inferred ? ' (inferred)' : ''} and a session never switches billing route, so it opens read-only.`;
+}
+
 /** A new session's front-matter. */
 export function newSessionMeta(input: {
   id: string;
@@ -244,6 +294,7 @@ export function newSessionMeta(input: {
     updated: ts,
     archived: false,
     filesTouched: [],
+    ...(billingForProvider(input.provider) ? { billing: billingForProvider(input.provider) } : {}),
     extra: {},
   };
 }

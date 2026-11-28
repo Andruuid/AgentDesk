@@ -30,9 +30,25 @@ const options = {
   logLevel: 'warning',
 };
 
+// S-37: the Claude Agent SDK's JS (ESM, uses import.meta.url) bundled as
+// CJS into its own file, loaded on the first Claude Code session. Its CLI
+// binary (@anthropic-ai/claude-agent-sdk-<platform>) is never bundled: the
+// provider always passes the user's `claude` CLI.
+/** @type {import('esbuild').BuildOptions} */
+const claudeSdkOptions = {
+  ...options,
+  entryPoints: { claudeAgentSdk: 'src/providers/claude/sdkBundle.ts' },
+  external: [],
+  sourcemap: false,
+  define: { 'import.meta.url': '__agentdeskImportMetaUrl' },
+  banner: { js: "const __agentdeskImportMetaUrl = require('url').pathToFileURL(__filename).href;" },
+};
+
 if (watch) {
   const ctx = await esbuild.context(options);
   await ctx.watch();
+  const claudeCtx = await esbuild.context(claudeSdkOptions);
+  await claudeCtx.watch();
 } else {
-  await esbuild.build(options);
+  await Promise.all([esbuild.build(options), esbuild.build(claudeSdkOptions)]);
 }

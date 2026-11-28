@@ -23,11 +23,21 @@
 // Session also takes `{ itemId, fromHandoff }` (features/handoff.ts
 // "Continue"): the handoff is already in the system context (itemPlace),
 // the chat says so and the message box is pre-filled, nothing is sent.
+// S-37: `claude-code` = Claude Code through the Claude Agent SDK and the
+// user's `claude` CLI (Anthropic billing). Every session records its
+// billing route at creation; the header shows it, and a reopened session
+// whose provider would bill another route opens read-only.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { newSessionMeta, type ParsedSessionFile, type SessionDocument } from '../../core/session/sessionFile';
+import {
+  billingMismatch,
+  newSessionMeta,
+  sessionBilling,
+  type ParsedSessionFile,
+  type SessionDocument,
+} from '../../core/session/sessionFile';
 import { historyFromTurns } from '../../core/session/transcript';
 import {
   inboxSessionsDir,
@@ -36,6 +46,7 @@ import {
   readSession,
   SessionFileWriter,
 } from '../../core/vault/sessionRepo';
+import { ClaudeCodeProvider } from '../../providers/claude/claudeProvider';
 import { CopilotSdkProvider } from '../../providers/copilotSdk/copilotSdkProvider';
 import { EchoProvider } from '../../providers/echo/echoProvider';
 import { LmProvider } from '../../providers/lm/lmProvider';
@@ -98,9 +109,11 @@ export const chatFeature: Feature = {
     // starts its runtime process only when a session needs it.
     const lm = new LmProvider();
     const sdk = new CopilotSdkProvider({ log: ctx.log, ask: (prompt, opts) => lm.ask(prompt, opts) });
+    // S-37: checks the `claude` CLI on first use only; a Claude query runs only in its session.
+    const claude = new ClaudeCodeProvider({ log: ctx.log });
     const s: Services = {
       ctx,
-      registry: new ProviderRegistry([sdk, lm, new EchoProvider()]),
+      registry: new ProviderRegistry([sdk, lm, claude, new EchoProvider()]),
       editors: new LastEditorTracker(),
       controllers: new Set(),
       fingerprints: new VaultFingerprints({ warn: (m) => ctx.log.warn(m) }),
@@ -112,7 +125,8 @@ export const chatFeature: Feature = {
       ),
       vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string) => openSession(s, arg)),
       { dispose: () => [...s.controllers].forEach((c) => c.dispose()) },
-      // Stops the Copilot SDK runtime process (best effort; it also exits with the extension host).
+      // Stops the Copilot SDK runtime process and every Claude Code CLI process (best effort;
+      // the Copilot runtime also exits with the extension host).
       { dispose: () => void Promise.all(s.registry.all().map((p) => p.dispose?.())) },
     );
   },
@@ -259,9 +273,12 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
   const resolved = isTestMode(ctx)
     ? { provider: s.registry.get('echo') }
     : await s.registry.forSession(meta.provider as ProviderId);
-  const provider = resolved?.provider;
+  // S-37: a session never switches billing route (e.g. a hand-edited `provider`).
+  const mismatch = resolved?.provider && !isTestMode(ctx) ? billingMismatch(meta, resolved.provider.id) : undefined;
+  if (mismatch) notices.push(mismatch);
+  const provider = mismatch ? undefined : resolved?.provider;
   if (resolved && 'notice' in resolved && resolved.notice) notices.push(resolved.notice);
-  if (!provider && !parsed.problems.length) {
+  if (!provider && !parsed.problems.length && !mismatch) {
     notices.push(`The provider "${meta.provider}" of this session is not available, so it opens read-only.`);
   }
   const doc: SessionDocument = { meta, turns: parsed.turns };
@@ -337,6 +354,7 @@ function openPanel(
     session,
     sessionId: doc.meta.id,
     providerLabel: provider?.label ?? doc.meta.provider,
+    billing: sessionBilling(doc.meta),
     log: ctx.log,
     snapshot: () => ({ title: doc.meta.title, history: historyItems(doc.turns) }),
   });

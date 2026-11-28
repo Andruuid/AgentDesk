@@ -58,6 +58,7 @@ export function ChatApp({ post }: ChatAppProps) {
         <ChatHeader
           title={state.title}
           providerLabel={state.providerLabel}
+          billing={state.billing}
           header={state.header}
           models={state.models}
           status={state.status}
