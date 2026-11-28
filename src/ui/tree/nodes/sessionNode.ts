@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { billingLabel, sessionBilling } from '../../../core/session/sessionFile';
 import type { SessionEntry } from '../../../core/vault/sessionRepo';
 import type { AgentDeskNode } from '../agentDeskTree';
 
@@ -9,6 +10,9 @@ export const OPEN_SESSION_COMMAND = 'agentdesk.openSession';
  * A saved session under its work item or the Inbox, from the catalog
  * (front-matter only, S-19). Clicking opens it. S-21: persisted `error` /
  * `done` here, live status through `applyLiveStatus` (a tree decorator).
+ * S-37: the billing route is in the tooltip ("Billed: Copilot plan"); the
+ * description adds "Anthropic" for Claude Code sessions, the ones billed
+ * outside the Copilot plan.
  */
 export class SessionNode implements AgentDeskNode {
   static readonly kind = 'session';
@@ -28,20 +32,23 @@ export class SessionNode implements AgentDeskNode {
       return item;
     }
     const date = formatDate(entry.created);
+    const billing = sessionBilling(entry);
+    const billed = billing?.route === 'anthropic' ? ' · Anthropic' : '';
     // Persisted status (S-21): error and done; live status is added by applyLiveStatus.
     if (entry.status === 'error') {
-      item.description = `error · ${date}`;
+      item.description = `error · ${date}${billed}`;
       item.iconPath = new vscode.ThemeIcon('comment-unresolved', new vscode.ThemeColor('problemsErrorIcon.foreground'));
     } else if (entry.status === 'done') {
-      item.description = `done · ${date}`;
+      item.description = `done · ${date}${billed}`;
       item.iconPath = new vscode.ThemeIcon('pass');
     } else {
-      item.description = date;
+      item.description = `${date}${billed}`;
       item.iconPath = new vscode.ThemeIcon('comment-discussion');
     }
     item.tooltip = [
       entry.title,
       `${entry.provider ?? 'unknown provider'}${entry.model ? ` · ${entry.model}` : ''}`,
+      ...(billing ? [billingLabel(billing)] : []),
       entry.file,
     ]
       .concat(entry.summary ? [entry.summary] : [])

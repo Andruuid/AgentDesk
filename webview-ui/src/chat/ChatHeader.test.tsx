@@ -135,3 +135,28 @@ describe('chatReducer header and models (S-20)', () => {
     expect(s.models).toEqual({ options: [{ id: 'a', label: 'A' }], current: 'b', canSetDefault: false });
   });
 });
+
+describe('billing badge (S-37 AC4)', () => {
+  const badge = () => container.querySelector<HTMLElement>('[data-testid="billing-badge"]');
+
+  it('shows the route, "(inferred)" for older sessions, and nothing without one', () => {
+    render({ billing: { route: 'anthropic', inferred: false } });
+    expect(badge()?.textContent).toBe('Billed: Anthropic');
+    expect(badge()?.className).toContain('chat-billing-anthropic');
+    render({ billing: { route: 'copilot', inferred: true } });
+    expect(badge()?.textContent).toBe('Billed: Copilot plan (inferred)');
+    expect(badge()?.title).toMatch(/inferred from its provider/);
+    render({ billing: undefined });
+    expect(badge()).toBeNull();
+  });
+
+  it('the reducer keeps it from init', () => {
+    const s = chatReducer(initialChatState, {
+      type: 'init',
+      sessionId: 's',
+      providerLabel: 'Claude Code (Anthropic)',
+      billing: { route: 'anthropic', inferred: false },
+    });
+    expect(s.billing).toEqual({ route: 'anthropic', inferred: false });
+  });
+});

@@ -13,6 +13,7 @@
 // suggestions for the mention popup (MentionInput matches its requestId).
 
 import type {
+  BillingView,
   ChatHeaderInfo,
   HistoryItem,
   MentionItem,
@@ -76,6 +77,8 @@ export interface MentionResults {
 export interface ChatState {
   sessionId?: string;
   providerLabel?: string;
+  /** S-37: the billing badge. */
+  billing?: BillingView;
   title?: string;
   /** No input (broken file, provider unavailable). */
   readOnly: boolean;
@@ -111,6 +114,7 @@ export type ChatAction =
       title?: string;
       history?: HistoryItem[];
       readOnly?: boolean;
+      billing?: BillingView;
     }
   | { type: 'title'; title: string }
   | { type: 'userSent'; text: string; attachments?: string[] }
@@ -150,6 +154,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         sessionId: action.sessionId,
         providerLabel: action.providerLabel,
+        billing: action.billing,
         title: action.title ?? state.title,
         readOnly: action.readOnly ?? false,
         messages,

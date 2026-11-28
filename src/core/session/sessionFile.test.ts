@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  billingLabel,
+  billingMismatch,
   newSessionMeta,
+  sessionBilling,
   parseSessionFile,
   parseSessionHead,
   serializeSessionFile,
@@ -190,6 +193,53 @@ describe('session file format v1', () => {
       providerSessionId: 'sdk-1',
       billing: 'anthropic',
     });
+  });
+});
+
+describe('billing (S-37)', () => {
+  it('records the route from the provider when a session is created', () => {
+    expect(newSessionMeta({ id: 'a', provider: 'claude-code' }).billing).toBe('anthropic');
+    expect(newSessionMeta({ id: 'b', provider: 'copilot' }).billing).toBe('copilot');
+    expect(newSessionMeta({ id: 'c', provider: 'echo' }).billing).toBeUndefined();
+    const text = serializeSessionFile({
+      meta: newSessionMeta({ id: 'a', provider: 'claude-code', now: NOW }),
+      turns: [],
+    });
+    expect(text).toMatch(/\nprovider: claude-code\n/);
+    expect(text).toMatch(/\nbilling: anthropic\n/);
+    expect(parseSessionHead(text).meta?.billing).toBe('anthropic');
+  });
+
+  it('infers it for older files without writing it back', () => {
+    const old = '---\nid: old-1\ntitle: Old\nprovider: claude-code\n---\n# Old\n';
+    const meta = parseSessionHead(old).meta!;
+    expect(meta.billing).toBeUndefined();
+    expect(sessionBilling(meta)).toEqual({ route: 'anthropic', inferred: true });
+    expect(billingLabel(sessionBilling(meta)!)).toBe('Billed: Anthropic (inferred)');
+    expect(serializeSessionFile({ meta, turns: [] })).not.toMatch(/billing/);
+    // Pre-S-37 files without a provider default to copilot.
+    const none = parseSessionHead('---\nid: old-2\n---\n').meta!;
+    expect(billingLabel(sessionBilling(none)!)).toBe('Billed: Copilot plan (inferred)');
+  });
+
+  it('prefers the recorded route and tolerates hand-edited values', () => {
+    expect(sessionBilling({ billing: 'Anthropic', provider: 'copilot' })).toEqual({
+      route: 'anthropic',
+      inferred: false,
+    });
+    expect(sessionBilling({ billing: 'paypal', provider: 'copilot' })).toEqual({ route: 'copilot', inferred: true });
+    expect(sessionBilling({ provider: 'echo' })).toBeUndefined();
+    expect(billingLabel({ route: 'copilot', inferred: false })).toBe('Billed: Copilot plan');
+  });
+
+  it('never lets a provider of another route continue a session', () => {
+    expect(billingMismatch({ billing: 'anthropic', provider: 'claude-code' }, 'claude-code')).toBeUndefined();
+    expect(billingMismatch({ provider: 'copilot' }, 'copilot')).toBeUndefined();
+    expect(billingMismatch({ billing: 'anthropic', provider: 'copilot' }, 'copilot')).toMatch(
+      /billed to Anthropic and a session never switches billing route/,
+    );
+    expect(billingMismatch({ provider: 'copilot' }, 'claude-code')).toMatch(/Copilot plan \(inferred\)/);
+    expect(billingMismatch({ billing: 'anthropic' }, 'echo')).toBeUndefined();
   });
 });
 

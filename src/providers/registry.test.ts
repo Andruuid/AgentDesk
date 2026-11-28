@@ -34,6 +34,22 @@ describe('ProviderRegistry', () => {
     expect(res.notice).toMatch(/Claude Code is not available/);
   });
 
+  it('S-37: says why Claude Code is skipped, and never falls back onto Claude Code (another bill)', async () => {
+    const claude = fake(
+      'claude-code',
+      false,
+      'Claude Code (Anthropic)',
+      'Claude Code (Anthropic) is not available: not signed in.',
+    );
+    const r = new ProviderRegistry([fake('copilot', true, 'Copilot'), claude]);
+    expect(await r.resolve('claude-code')).toEqual({
+      provider: r.get('copilot'),
+      notice: 'Claude Code (Anthropic) is not available: not signed in. Using Copilot.',
+    });
+    const down = new ProviderRegistry([fake('copilot', false, 'Copilot'), fake('claude-code', true)]);
+    expect((await down.resolve('copilot')).provider.id).toBe('copilot');
+  });
+
   it('keeps the preferred one when nothing is available, so sending shows its error', async () => {
     const r = new ProviderRegistry([fake('copilot', false), fake('echo', true)]);
     expect(await r.resolve('copilot')).toEqual({ provider: r.get('copilot') });

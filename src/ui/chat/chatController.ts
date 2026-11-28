@@ -15,6 +15,7 @@ import type * as vscode from 'vscode';
 import { StreamBatcher } from '../../core/chat/streamBatcher';
 import type { AgentEvent, AgentSession, Attachment } from '../../providers/types';
 import {
+  type BillingView,
   forWebview,
   type HistoryItem,
   type HostToWebview,
@@ -68,6 +69,8 @@ export interface ChatControllerOptions {
   session: AgentSession | undefined;
   sessionId: string;
   providerLabel: string;
+  /** S-37: the billing badge in the header. */
+  billing?: BillingView;
   log: vscode.LogOutputChannel;
   /** Called on every webview `ready` (first load and reloads after the panel was hidden). */
   snapshot(): ChatSnapshot;
@@ -140,6 +143,7 @@ export class ChatController {
           title: snap.title,
           history: snap.history,
           readOnly: this.readOnly,
+          ...(this.o.billing ? { billing: this.o.billing } : {}),
         });
         const queued = this.pending ?? [];
         this.pending = undefined;

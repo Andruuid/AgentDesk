@@ -2,6 +2,8 @@
 **
 !dist/extension.js
 !dist/indexWorker.js
+# S-37: the Claude Agent SDK's JS only (bundled); never its CLI binary.
+!dist/claudeAgentSdk.js
 !dist/webview/**
 !media/**
 !package.json

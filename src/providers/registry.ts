@@ -4,7 +4,7 @@
 //
 // Setting values: `copilot` (default) and `claude-code`. `echo` is accepted
 // but not listed in package.json: it is the test double for Test mode / CI.
-// Later slices register more providers (Claude Code S-37).
+// S-37 registers Claude Code (`claude-code`, Anthropic billing).
 //
 // S-35: one id can have several implementations, tried in registration
 // order: `copilot` is the Copilot SDK first, then vscode.lm as its
@@ -15,8 +15,12 @@
 import type { AgentProvider, ProviderId } from './types';
 
 const PROVIDER_IDS: readonly ProviderId[] = ['copilot', 'claude-code', 'echo'];
-/** Fallback order when the preferred provider is missing or unavailable. Echo is never a fallback. */
-const FALLBACK: readonly ProviderId[] = ['copilot', 'claude-code'];
+/**
+ * Fallback order when the preferred provider is missing or unavailable. Echo
+ * is never a fallback. S-37: neither is Claude Code: a fallback must never
+ * move new sessions onto another bill (Anthropic) without the user choosing it.
+ */
+const FALLBACK: readonly ProviderId[] = ['copilot'];
 const NAMES: Record<ProviderId, string> = { copilot: 'Copilot', 'claude-code': 'Claude Code', echo: 'Echo' };
 
 export const DEFAULT_PROVIDER: ProviderId = 'copilot';
@@ -86,8 +90,16 @@ export class ProviderRegistry {
     for (const id of FALLBACK) {
       if (id === preferredId || !this.providers.has(id)) continue;
       const p = await this.pick(id);
-      if (p)
-        return { provider: p.provider, notice: `${NAMES[preferredId]} is not available; using ${p.provider.label}.` };
+      if (p) {
+        // S-37: say why (e.g. "the `claude` CLI is not signed in"), when the preferred one knows.
+        const why = (this.providers.get(preferredId) ?? []).map((x) => x.unavailableReason?.()).find(Boolean);
+        return {
+          provider: p.provider,
+          notice: why
+            ? `${why} Using ${p.provider.label}.`
+            : `${NAMES[preferredId]} is not available; using ${p.provider.label}.`,
+        };
+      }
     }
     const own = this.providers.get(preferredId);
     const last = own?.[own.length - 1] ?? this.lastOf(DEFAULT_PROVIDER);

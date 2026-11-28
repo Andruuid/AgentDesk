@@ -87,6 +87,21 @@ body {
   font-size: 0.9em;
 }
 
+/* S-37 billing badge */
+.chat-billing {
+  font-size: 0.85em;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-badge-background);
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.chat-billing-anthropic {
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;
