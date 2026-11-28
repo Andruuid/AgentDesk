@@ -97,6 +97,22 @@
         "title": "Manage Labels",
         "category": "AgentDesk",
         "icon": "$(tag)"
+      },
+      {
+        "command": "agentdesk.setActiveItem",
+        "title": "Set Active Work Item",
+        "category": "AgentDesk",
+        "icon": "$(target)"
+      },
+      {
+        "command": "agentdesk.clearActiveItem",
+        "title": "Clear Active Work Item",
+        "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.pickActiveItem",
+        "title": "Pick Active Work Item",
+        "category": "AgentDesk"
       }
     ],
     "menus": {
@@ -152,6 +168,11 @@
           "command": "agentdesk.editItemLabels",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "2_edit@2"
+        },
+        {
+          "command": "agentdesk.setActiveItem",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "0_active@0"
         }
       ]
     },

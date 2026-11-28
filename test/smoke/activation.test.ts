@@ -4,6 +4,9 @@
 // (.vscodeignore is an allow-list).
 
 import * as assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 const EXTENSION_ID = 'agentdesk-dev.agentdesk';
@@ -27,6 +30,9 @@ describe('AgentDesk activation', () => {
       'agentdesk.editProject',
       'agentdesk.editItemLabels',
       'agentdesk.manageLabels',
+      'agentdesk.setActiveItem',
+      'agentdesk.clearActiveItem',
+      'agentdesk.pickActiveItem',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }
@@ -35,4 +41,49 @@ describe('AgentDesk activation', () => {
   it('defaults the chat provider to copilot (S-18)', () => {
     assert.equal(vscode.workspace.getConfiguration('agentdesk').get('defaultProvider'), 'copilot');
   });
+
+  it('sets and clears the active work item without touching .vscode/settings.json (S-09)', async () => {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    assert.ok(folders.length > 0, 'the smoke run should open a workspace folder (.vscode-test.mjs)');
+    const settingsFiles = folders.map((f) => path.join(f.uri.fsPath, '.vscode', 'settings.json'));
+    const before = await Promise.all(settingsFiles.map(readOrUndefined));
+
+    const vault = await fs.mkdtemp(path.join(os.tmpdir(), 'agentdesk-smoke-vault-'));
+    const itemDir = path.join(vault, 'projects', 'shop', 'items', 'SHOP-1-smoke');
+    await fs.mkdir(itemDir, { recursive: true });
+    await fs.writeFile(
+      path.join(vault, 'projects', 'shop', 'project.md'),
+      '---\nname: Shop\nicon: cart\ncolor: orange\n---\n',
+    );
+    await fs.writeFile(path.join(itemDir, 'item.md'), '---\nkey: SHOP-1\ntitle: Smoke\nphase: New\n---\n');
+    const config = vscode.workspace.getConfiguration('agentdesk');
+    await config.update('vaultPath', vault, vscode.ConfigurationTarget.Global);
+    try {
+      const id = 'shop/SHOP-1-smoke';
+      let active: unknown;
+      for (let i = 0; i < 50 && active !== id; i++) {
+        active = await vscode.commands.executeCommand('agentdesk.setActiveItem', id);
+        if (active !== id) await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.equal(active, id, 'setActiveItem did not pick up the temp vault item');
+      await vscode.commands.executeCommand('agentdesk.clearActiveItem');
+      assert.equal(await vscode.commands.executeCommand('agentdesk.setActiveItem', id), id);
+      await vscode.commands.executeCommand('agentdesk.clearActiveItem');
+    } finally {
+      await config.update('vaultPath', undefined, vscode.ConfigurationTarget.Global);
+      await fs.rm(vault, { recursive: true, force: true });
+    }
+
+    const after = await Promise.all(settingsFiles.map(readOrUndefined));
+    assert.deepEqual(after, before, '.vscode/settings.json was created or changed');
+    assert.equal(config.inspect('vaultPath')?.workspaceValue, undefined);
+  });
 });
+
+async function readOrUndefined(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
