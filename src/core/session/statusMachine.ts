@@ -62,9 +62,11 @@ export class StatusMachine {
         this.pending.clear();
         return 'running';
       case 'permission':
+      case 'planApproval':
         this.pending.add(input.requestId);
         return 'needs-input';
       case 'permissionResolved':
+      case 'planResolved':
         this.pending.delete(input.requestId);
         if (this.state !== 'needs-input') return this.state;
         return this.pending.size ? 'needs-input' : 'running';

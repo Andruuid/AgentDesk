@@ -23,6 +23,19 @@ const mentionKind = z.enum(['file', 'context']);
 export const EFFORT_CHOICES = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortChoice = (typeof EFFORT_CHOICES)[number];
 const effortChoice = z.enum(EFFORT_CHOICES);
+/** The mode picker, in Shift+Tab order (providers/modes.ts). */
+export const MODE_CHOICES = ['default', 'acceptEdits', 'plan', 'bypass'] as const;
+export type ModeChoice = (typeof MODE_CHOICES)[number];
+const modeChoice = z.enum(MODE_CHOICES);
+export const MODE_LABELS: Readonly<Record<ModeChoice, string>> = {
+  default: 'Ask before edits',
+  acceptEdits: 'Edit automatically',
+  plan: 'Plan mode',
+  bypass: 'Bypass permissions',
+};
+const planDecision = z.enum(['approveAcceptEdits', 'approveDefault', 'keepPlanning']);
+/** Longest "Keep planning" feedback. */
+export const MAX_PLAN_FEEDBACK = 20_000;
 /** Providers a new session can switch between (registry ids, no test double). */
 const switchableProvider = z.enum(['copilot', 'claude-code']);
 
@@ -96,6 +109,15 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('setProvider'), provider: switchableProvider }),
   /** Reasoning effort slider: applies from the next message. */
   z.strictObject({ type: z.literal('setEffort'), effort: effortChoice }),
+  /** Mode picker / Shift+Tab: applies at once, mid-turn too. */
+  z.strictObject({ type: z.literal('setMode'), mode: modeChoice }),
+  /** The plan card's answer to a `planApproval`. */
+  z.strictObject({
+    type: z.literal('planAnswer'),
+    requestId: z.string().min(1).max(MAX_ID),
+    decision: planDecision,
+    feedback: z.string().max(MAX_PLAN_FEEDBACK).optional(),
+  }),
   /** ★ next to the model picker: adds / removes the model from `agentdesk.favoriteModels`. */
   z.strictObject({ type: z.literal('toggleFavorite'), model: z.string().min(1).max(MAX_ID) }),
 ]);
@@ -165,6 +187,15 @@ export const streamEventSchema = z.discriminatedUnion('type', [
     title: z.string().optional(),
     path: z.string().optional(),
     command: z.string().optional(),
+    mode: modeChoice.optional(),
+  }),
+  /** Plan mode: the agent asks to leave it with this plan (markdown). */
+  z.strictObject({ type: z.literal('planApproval'), requestId: z.string(), plan: z.string() }),
+  z.strictObject({
+    type: z.literal('planResolved'),
+    requestId: z.string(),
+    decision: planDecision,
+    feedback: z.string().optional(),
   }),
 ]);
 export type StreamEvent = z.infer<typeof streamEventSchema>;
@@ -181,6 +212,8 @@ export const STREAM_EVENT_TYPES: ReadonlySet<string> = new Set<StreamEventType>(
   'toolResult',
   'permission',
   'permissionResolved',
+  'planApproval',
+  'planResolved',
 ]);
 
 /** A saved tool call (S-22), shown collapsed like a live one. */
@@ -336,6 +369,19 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     reason: z.string().optional(),
     note: z.string().optional(),
   }),
+  /**
+   * The mode picker: the session's mode, and per mode whether this provider
+   * can do it (`reason` = tooltip of a disabled one). `choices` empty = the
+   * provider has no modes (picker disabled, `reason`).
+   */
+  z.strictObject({
+    type: z.literal('mode'),
+    mode: modeChoice,
+    choices: z
+      .array(z.strictObject({ id: modeChoice, available: z.boolean(), reason: z.string().optional() }))
+      .max(MODE_CHOICES.length),
+    reason: z.string().optional(),
+  }),
   /** Files touched by the session so far, first-touched order (S-23); re-sent whole on every change. */
   z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
   /**
@@ -416,6 +462,8 @@ export function forWebview(e: StreamEvent): StreamEvent {
     }
     case 'permission':
       return e.diff && e.diff.length > WEBVIEW_OUTPUT_MAX ? { ...e, diff: clampText(e.diff) } : e;
+    case 'planApproval':
+      return e.plan.length > WEBVIEW_OUTPUT_MAX ? { ...e, plan: clampText(e.plan) } : e;
     default:
       return e;
   }

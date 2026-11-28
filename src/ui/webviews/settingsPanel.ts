@@ -43,6 +43,7 @@ const PAGE_KEYS = [
   SETTING_KEYS.defaultModels,
   SETTING_KEYS.favoriteModels,
   SETTING_KEYS.defaultReasoningEffort,
+  SETTING_KEYS.defaultMode,
   'vaultPath',
   'worktreeRoot',
   'notifications',
@@ -142,6 +143,8 @@ export class SettingsPanel implements vscode.Disposable {
       }
       case 'setEffort':
         return this.write(SETTING_KEYS.defaultReasoningEffort, msg.effort === 'default' ? undefined : msg.effort);
+      case 'setDefaultMode':
+        return this.write(SETTING_KEYS.defaultMode, msg.mode === 'default' ? undefined : msg.mode);
       case 'setPath':
         return this.write(msg.key, msg.value.trim() || undefined);
       case 'browse': {
@@ -201,6 +204,7 @@ export class SettingsPanel implements vscode.Disposable {
       defaultModels: { ...a.defaultModels },
       favorites: a.favoriteModels.map((f) => `${f.provider}:${f.model}`),
       effort: a.defaultReasoningEffort,
+      mode: a.defaultMode,
       vaultPath,
       vaultPathEffective: resolveVaultPath(vaultPath),
       worktreeRoot,

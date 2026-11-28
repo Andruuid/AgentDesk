@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MODE_CHOICES } from '../../../src/shared/protocol/chat';
 import { chatReducer, initialChatState } from './chatReducer';
+import { nextMode } from './Composer';
 
 describe('chatReducer', () => {
   it('streams deltas into one message and replaces them with the final text', () => {
@@ -105,5 +107,30 @@ describe('chat.css', () => {
       const stripped = value.replace(/var\(--vscode-[\w-]+(,\s*(var\(--vscode-[\w-]+\)|transparent))?\)/g, '');
       expect(stripped, decl.trim()).not.toMatch(/\b(?!(solid|none|transparent|inherit|px|\d))[a-z]{3,}\b/i);
     }
+  });
+});
+
+describe('modes and plan approval', () => {
+  it('shows a plan card, collapses it on answer and follows the approved mode', () => {
+    let s = chatReducer(initialChatState, {
+      type: 'mode',
+      mode: 'plan',
+      choices: MODE_CHOICES.map((id) => ({ id, available: true })),
+    });
+    s = chatReducer(s, { type: 'stream', events: [{ type: 'planApproval', requestId: 'p1', plan: '1. edit a.ts' }] });
+    expect(s.messages.at(-1)).toMatchObject({ role: 'plan', plan: { state: 'pending', plan: '1. edit a.ts' } });
+    s = chatReducer(s, {
+      type: 'stream',
+      events: [{ type: 'planResolved', requestId: 'p1', decision: 'approveAcceptEdits' }],
+    });
+    expect(s.messages.at(-1)!.plan!.state).toBe('approveAcceptEdits');
+    expect(s.mode!.mode).toBe('acceptEdits');
+  });
+
+  it('Shift+Tab order skips modes the provider cannot do', () => {
+    const choices = MODE_CHOICES.map((id) => ({ id, available: id !== 'plan' }));
+    expect(nextMode({ mode: 'acceptEdits', choices })).toBe('bypass');
+    expect(nextMode({ mode: 'bypass', choices })).toBe('default');
+    expect(nextMode({ mode: 'default', choices: [] })).toBeUndefined();
   });
 });

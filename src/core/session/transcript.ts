@@ -13,15 +13,26 @@
 // (or a rule's `permissionResolved` alone) → a `permission` turn.
 // `fileEdit` with `phase: 'applied'` → a `fileEdit` turn with a unified
 // diff (built from before/after when the provider gives none).
+// Plan mode: `planApproval` → an assistant turn with the plan (searchable,
+// and resent on replay); `planResolved` → an info notice with the answer.
 // S-25: a user turn lists the names of its attached files (`attachments`);
 // their content is in the request only, never in the transcript.
 
 import { unifiedDiff } from '../agent/unifiedDiff';
-import type { AgentEvent, HistoryTurn, ToolKind } from '../../providers/types';
+import type { AgentEvent, HistoryTurn, PlanDecision, ToolKind } from '../../providers/types';
 import type { AssistantTurn, SessionDocument, ShellTurn, ToolTurn, Turn } from './sessionFile';
 
 export const STOPPED_TEXT = 'Stopped.';
 export const UNFINISHED_TOOL_TEXT = 'The tool did not finish.';
+/** First line of a saved plan (an assistant turn). */
+export const PLAN_HEADING = '**Plan**';
+
+/** The saved line for a plan answer. */
+export function planAnswerText(decision: PlanDecision, feedback?: string): string {
+  if (decision === 'approveAcceptEdits') return 'Plan approved: edit automatically.';
+  if (decision === 'approveDefault') return 'Plan approved: ask before edits.';
+  return feedback ? `Kept planning: ${feedback}` : 'Kept planning.';
+}
 
 interface PendingPermission {
   kind: ToolKind;
@@ -124,6 +135,27 @@ export class TranscriptRecorder {
         });
         return undefined;
       }
+      case 'planApproval': {
+        const turn: AssistantTurn = {
+          kind: 'assistant',
+          text: `${PLAN_HEADING}
+
+${e.plan}`,
+          at: this.stamp(),
+        };
+        if (this.doc.meta.model) turn.model = this.doc.meta.model;
+        this.push(turn);
+        return undefined;
+      }
+      case 'planResolved':
+        this.push({
+          kind: 'notice',
+          level: 'info',
+          code: 'plan',
+          text: planAnswerText(e.decision, e.feedback),
+          at: this.stamp(),
+        });
+        return undefined;
       case 'fileEdit':
         if (e.phase !== 'applied') return undefined;
         this.push({

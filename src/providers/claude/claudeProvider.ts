@@ -40,21 +40,36 @@
 //   the query is closed; never at activation) plus the current models
 //   by id; the built-in list if the probe fails. A session maps the chosen
 //   effort to the model's levels (`ModelInfo.efforts`).
+// - Modes (providers/modes.ts): acceptEdits / bypass are PermissionBroker
+//   rules; the SDK stays at `permissionMode: 'default'` so `canUseTool` (and
+//   the vault flaggers) always run. Plan mode is the SDK's `plan`: in the
+//   options of a new query, `setPermissionMode` on a live one (checked again
+//   before each message; a refused switch recreates the query, which
+//   resumes). The model leaves plan mode with `ExitPlanMode` (via
+//   `canUseTool`, plan text in `input.plan`, else the file named by
+//   `planFilePath` / `filePath`): a `planApproval` (PlanGate) the chat's
+//   plan card answers. Approved: allowed with `setMode default`, then the
+//   session's mode (acceptEdits / default) applies; kept planning: denied
+//   with the user's feedback.
 // - Stop / panel close / deactivation: interrupt, then `close()` (ends the
 //   CLI process). The provider closes every live query on dispose, so no
 //   `claude` process outlives the extension host.
 
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type * as SdkModule from '@anthropic-ai/claude-agent-sdk';
 import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { PathPolicy } from '../../core/agent/pathPolicy';
 import { PermissionBroker } from '../../core/agent/permissionBroker';
+import { PlanGate } from '../../core/agent/planGate';
 import { promptWithAttachments } from '../../core/context/attachments';
 import { isEffortLevel, mapEffort } from '../effort';
 import { Emitter } from '../emitter';
+import { KEEP_PLANNING_MESSAGE, modeAfterPlan, modeRuleKinds } from '../modes';
 import type {
   AgentEvent,
+  AgentMode,
   AgentProvider,
   AgentSession,
   Attachment,
@@ -62,6 +77,7 @@ import type {
   HistoryTurn,
   ModelInfo,
   PermissionDecision,
+  PlanDecision,
   SessionStatus,
   StartSessionOptions,
 } from '../types';
@@ -370,6 +386,15 @@ interface Live {
   resuming: boolean;
   /** `system/init` arrived (Claude accepted the session). */
   started: boolean;
+  /** The SDK permission mode the query is in; undefined = unknown (after a plan approval). */
+  sdkMode: SdkMode | undefined;
+}
+
+/** The only SDK permission modes AgentDesk uses (see providers/modes.ts). */
+type SdkMode = 'default' | 'plan';
+
+function sdkModeOf(mode: AgentMode): SdkMode {
+  return mode === 'plan' ? 'plan' : 'default';
 }
 
 export class ClaudeCodeSession implements AgentSession {
@@ -378,6 +403,9 @@ export class ClaudeCodeSession implements AgentSession {
   readonly sessionId: string;
   /** S-38: permission prompts of this session (the chat adds the vault flagger). */
   readonly permissions: PermissionBroker;
+  /** Plan mode: `ExitPlanMode` requests waiting for the plan card. */
+  private readonly plans: PlanGate;
+  private mode: AgentMode;
   private _providerSessionId: string;
   private readonly mapper: ClaudeEventMapper;
   private readonly policy: PathPolicy;
@@ -418,6 +446,19 @@ export class ClaudeCodeSession implements AgentSession {
         if (!this.disposed) this.emitter.fire(e);
       },
       idPrefix: s.sessionId,
+    });
+    this.mode = s.opts.mode ?? 'default';
+    this.permissions.setModeRules(modeRuleKinds(this.mode), this.mode);
+    this.plans = new PlanGate({
+      emit: (e) => {
+        if (!this.disposed) this.emitter.fire(e);
+      },
+      idPrefix: s.sessionId,
+      onAnswer: (a) => {
+        const next = modeAfterPlan(a.decision);
+        // The SDK side follows once Claude has the answer (exitPlanMode).
+        if (next) this.applyMode(next);
+      },
     });
   }
 
@@ -467,6 +508,7 @@ export class ClaudeCodeSession implements AgentSession {
         live = await this.ensureQuery();
       }
     }
+    live = await this.syncMode(live);
     if (this.modelChanged) {
       this.modelChanged = false;
       const before = this.sentEffortFor(this.queryModel);
@@ -514,9 +556,56 @@ export class ClaudeCodeSession implements AgentSession {
     this.permissions.respond(requestId, decision);
   }
 
+  setMode(mode: AgentMode): void {
+    if (mode === this.mode) return;
+    this.applyMode(mode);
+    // While a plan waits for its answer, the SDK switches after it (exitPlanMode).
+    if (!this.plans.pendingIds.length) void this.switchLive();
+  }
+
+  respondPlan(requestId: string, decision: PlanDecision, feedback?: string): void {
+    this.plans.respond(requestId, decision, feedback);
+  }
+
+  private applyMode(mode: AgentMode): void {
+    this.mode = mode;
+    this.permissions.setModeRules(modeRuleKinds(mode), mode);
+  }
+
+  /** Mid-turn switch of the live query's SDK mode; a failure is retried before the next message. */
+  private async switchLive(): Promise<void> {
+    const live = this.live;
+    const want = sdkModeOf(this.mode);
+    if (!live || live.sdkMode === want) return;
+    try {
+      const r = await live.query.setPermissionMode(want);
+      const now = r?.mode;
+      live.sdkMode = now === undefined || now === want ? want : undefined;
+      if (live.sdkMode === undefined) {
+        this.s.log?.warn(`Claude Code session ${this.sessionId}: the mode is ${String(now)}, not ${want}.`);
+      }
+    } catch (err) {
+      live.sdkMode = undefined;
+      this.s.log?.warn(`Claude Code session ${this.sessionId}: switching to ${want} failed: ${errText(err)}`);
+    }
+  }
+
+  /** Before a message: the query must be in the session's SDK mode, else it is recreated (it resumes). */
+  private async syncMode(live: Live): Promise<Live> {
+    const want = sdkModeOf(this.mode);
+    if (live.sdkMode === want) return live;
+    await this.switchLive();
+    if (this.live === live && live.sdkMode === want) return live;
+    this.closeQuery();
+    this.modelChanged = false;
+    this.effortChanged = false;
+    return this.ensureQuery();
+  }
+
   async abort(): Promise<void> {
     // Stop answers open prompts with deny, so Claude can end the turn.
     this.permissions.cancelPending();
+    this.plans.cancelPending();
     if (!this.mapper.turnRunning) return;
     this.mapper.requestAbort();
     const live = this.live;
@@ -540,6 +629,7 @@ export class ClaudeCodeSession implements AgentSession {
     clearTimeout(this.abortTimer);
     // Panel closed: a pending prompt resolves as denied.
     this.permissions.dispose();
+    this.plans.dispose();
     const live = this.live;
     if (live && this.mapper.turnRunning) {
       this.mapper.requestAbort();
@@ -573,7 +663,7 @@ export class ClaudeCodeSession implements AgentSession {
     const input = new InputQueue();
     const resuming = this.exists;
     const query = sdk.query({ prompt: input, options: this.options() });
-    const live: Live = { query, input, resuming, started: false };
+    const live: Live = { query, input, resuming, started: false, sdkMode: sdkModeOf(this.mode) };
     this.live = live;
     void this.pump(live);
     return live;
@@ -593,7 +683,8 @@ export class ClaudeCodeSession implements AgentSession {
       ...(effort ? { effort } : {}),
       ...(this.exists ? { resume: this._providerSessionId } : { sessionId: this._providerSessionId }),
       includePartialMessages: true,
-      permissionMode: 'default',
+      // Never acceptEdits / bypassPermissions: they would skip canUseTool (vault flaggers).
+      permissionMode: sdkModeOf(this.mode),
       settingSources: [],
       mcpServersDelivery: 'argv',
       systemPrompt: {
@@ -622,9 +713,13 @@ export class ClaudeCodeSession implements AgentSession {
   ): Promise<PermissionResult> {
     if (this.disposed) return { behavior: 'deny', message: 'The AgentDesk session was closed.' };
     // Claude cancelled the call (interrupt): its open prompts are denied.
-    const onAbort = () => this.permissions.cancelPending();
+    const onAbort = () => {
+      this.permissions.cancelPending();
+      this.plans.cancelPending();
+    };
     o.signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      if (toolName === EXIT_PLAN_MODE) return await this.exitPlanMode(input);
       const { result, proposed } = await decideClaudeTool(
         {
           toolName,
@@ -649,6 +744,26 @@ export class ClaudeCodeSession implements AgentSession {
     } finally {
       o.signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  /** `ExitPlanMode`: the plan card decides; approved = allowed and back to SDK `default`. */
+  private async exitPlanMode(input: Record<string, unknown>): Promise<PermissionResult> {
+    const answer = await this.plans.request(await planText(input));
+    if (answer.decision === 'keepPlanning') {
+      const message = answer.feedback
+        ? `${KEEP_PLANNING_MESSAGE}\n\nThe user's feedback: ${answer.feedback}`
+        : KEEP_PLANNING_MESSAGE;
+      return { behavior: 'deny', message };
+    }
+    const live = this.live;
+    if (live) live.sdkMode = undefined;
+    // After Claude has the answer: make sure the query really left plan mode.
+    setTimeout(() => void this.switchLive(), 0);
+    return {
+      behavior: 'allow',
+      updatedInput: input,
+      updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }],
+    };
   }
 
   private async pump(live: Live): Promise<void> {
@@ -742,6 +857,22 @@ export class ClaudeCodeSession implements AgentSession {
       }
     }
   }
+}
+
+const EXIT_PLAN_MODE = 'ExitPlanMode';
+
+/** The plan of an `ExitPlanMode` call: `plan`, else the plan file it names. */
+export async function planText(input: Record<string, unknown>): Promise<string> {
+  if (typeof input.plan === 'string' && input.plan.trim()) return input.plan;
+  const file = [input.planFilePath, input.filePath].find((f): f is string => typeof f === 'string' && !!f.trim());
+  if (file) {
+    try {
+      return await fs.readFile(file, 'utf8');
+    } catch {
+      return `The plan is in ${file} (it could not be read).`;
+    }
+  }
+  return 'Claude did not include the plan text.';
 }
 
 function sdkModel(model: string | undefined): string | undefined {

@@ -35,6 +35,9 @@
 // project's `defaultModel`, else `agentdesk.defaultModels[provider]`, else
 // the provider's default. The effort slider (chat/effortChoice.ts) starts
 // at `agentdesk.defaultReasoningEffort` (resume: the session's `effort`).
+// Modes: the mode picker (chat/modeChoice.ts) starts at
+// `agentdesk.defaultMode` (resume: the session's `mode`); the session starts
+// in it.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -76,6 +79,9 @@ import { ChatHeaderModule } from '../chat/chatHeaderInfo';
 import { WorkspaceInfoModule } from '../chat/workspaceInfo';
 import { chooseModel, ModelChoiceModule, startPreference, toggleFavoriteList } from '../chat/modelChoice';
 import { EffortChoiceModule, effortLevel, parseEffort } from '../chat/effortChoice';
+import { ModeChoiceModule } from '../chat/modeChoice';
+import { isAgentMode } from '../../providers/modes';
+import type { AgentMode } from '../../providers/types';
 import { PROVIDER_NAMES, ProviderChoiceModule, providerChoices } from '../chat/providerChoice';
 import type { EffortChoice } from '../../shared/protocol/chat';
 import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext';
@@ -269,7 +275,8 @@ async function newSession(
     if (!resolved) throw new Error(`${PROVIDER_NAMES[providerId as AgentProviderId]} is not available.`);
     const { provider, notice } = resolved;
     if (notice) ctx.log.info(notice);
-    const started = await startOn(s, item, place, provider, agentSettings().defaultReasoningEffort);
+    const settings = agentSettings();
+    const started = await startOn(s, item, place, provider, settings.defaultReasoningEffort, settings.defaultMode);
     const controller = openPanel(s, {
       doc: started.doc,
       writer: new SessionFileWriter(sessionsDirFor(ctx, item), deps(ctx)),
@@ -300,13 +307,14 @@ function sessionsDirFor(ctx: FeatureContext, item: ItemEntry | undefined): strin
   return item ? itemSessionsDir(item.dir) : inboxSessionsDir(ctx.vaultRoot());
 }
 
-/** Starts a new session on `provider` in `place`: model by precedence, the given effort. */
+/** Starts a new session on `provider` in `place`: model by precedence, the given effort and mode. */
 async function startOn(
   s: Services,
   item: ItemEntry | undefined,
   place: SessionPlace,
   provider: AgentProvider,
   effort: EffortChoice,
+  mode: AgentMode = 'default',
 ): Promise<{ session: AgentSession; doc: SessionDocument; models: ModelInfo[]; notice?: string }> {
   const { ctx } = s;
   const models = await listModels(ctx, provider);
@@ -321,12 +329,14 @@ async function startOn(
     systemContext: place.systemContext,
     model: choice.model,
     ...(level ? { effort: level } : {}),
+    ...(mode !== 'default' ? { mode } : {}),
   });
   const doc: SessionDocument = {
     meta: newSessionMeta({ id: session.sessionId, provider: provider.id, workItem: item?.id, model: choice.model }),
     turns: [],
   };
   if (level) doc.meta.effort = level;
+  if (mode !== 'default' && session.setMode && !session.unsupportedModes?.[mode]) doc.meta.mode = mode;
   const using = choice.model ? ` (${choice.model})` : '';
   ctx.log.info(
     `Chat session ${session.sessionId} started with provider "${provider.id}"${using}${level ? `, effort ${level}` : ''} in ${item?.id ?? 'Inbox'}, cwd ${place.cwd}`,
@@ -350,7 +360,8 @@ async function switchProvider(
   const picked = await s.registry.pick(id);
   if (!picked) throw new Error(s.registry.get(id)?.unavailableReason?.() ?? 'it is not available.');
   const effort = oldDoc.meta.effort ? parseEffort(oldDoc.meta.effort) : agentSettings().defaultReasoningEffort;
-  const started = await startOn(s, fresh.item, fresh.place, picked.provider, effort);
+  const mode = isAgentMode(oldDoc.meta.mode) ? oldDoc.meta.mode : 'default';
+  const started = await startOn(s, fresh.item, fresh.place, picked.provider, effort, mode);
   if (!stillOpen()) {
     // A message was sent meanwhile (or the panel closed): the session stays where it is.
     await started.session.dispose();
@@ -470,6 +481,7 @@ async function openSession(
         systemContext: place.systemContext,
         model: choice.model,
         ...(level ? { effort: level } : {}),
+        ...(isAgentMode(meta.mode) && meta.mode !== 'default' ? { mode: meta.mode } : {}),
         history: historyFromTurns(parsed.turns),
         ...(meta.providerSessionId ? { providerSessionId: meta.providerSessionId } : {}),
       });
@@ -574,6 +586,17 @@ function openPanel(
           const level = effortLevel(effort);
           if (level) doc.meta.effort = level;
           else delete doc.meta.effort;
+        },
+      }),
+    );
+    controller.register(
+      new ModeChoiceModule({
+        session,
+        initial: isAgentMode(doc.meta.mode) ? doc.meta.mode : 'default',
+        view: controller,
+        record: (mode) => {
+          if (mode !== 'default') doc.meta.mode = mode;
+          else delete doc.meta.mode;
         },
       }),
     );

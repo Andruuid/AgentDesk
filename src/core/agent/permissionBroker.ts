@@ -22,10 +22,15 @@
 //   flagger answered. All-synchronous flaggers keep `request()` synchronous
 //   up to the emit. A flagger that throws or rejects flags the request
 //   ("could not be checked"), so a failing check never auto-approves.
+// - Mode rules (`setModeRules`, the chat's mode picker, providers/modes.ts):
+//   kinds the current mode pre-approves (edit for "Edit automatically",
+//   every kind for "Bypass permissions"). They act like "Always" rules
+//   (`by: 'rule'`) but are replaced on every mode change and are not
+//   reported in `alwaysAllowed`. Flagged requests still ask in every mode.
 // - `cancelPending()` (Stop) and `dispose()` (panel closed) resolve every
 //   pending request as `deny`; after dispose every request is denied at once.
 
-import type { AgentEvent, Disposable, PermissionDecision, ToolKind } from '../../providers/types';
+import type { AgentEvent, AgentMode, Disposable, PermissionDecision, ToolKind } from '../../providers/types';
 
 export interface PermissionRequest {
   kind: ToolKind;
@@ -76,6 +81,8 @@ interface Pending {
 export class PermissionBroker implements Disposable {
   private readonly pending = new Map<string, Pending>();
   private readonly alwaysKinds = new Set<ToolKind>();
+  private modeKinds: ReadonlySet<ToolKind> = new Set();
+  private mode: AgentMode | undefined;
   private readonly flaggers = new Set<PermissionFlagger>();
   private next = 0;
   private disposed = false;
@@ -90,6 +97,15 @@ export class PermissionBroker implements Disposable {
   /** Tool kinds approved with "Always" in this session. */
   get alwaysAllowed(): ReadonlySet<ToolKind> {
     return this.alwaysKinds;
+  }
+
+  /**
+   * The mode's pre-approved kinds (replaces the previous mode's); `[]` = ask
+   * as usual. `mode` is reported on the rule's `permissionResolved`.
+   */
+  setModeRules(kinds: readonly ToolKind[], mode?: AgentMode): void {
+    this.modeKinds = new Set(kinds);
+    this.mode = kinds.length ? mode : undefined;
   }
 
   addFlagger(flagger: PermissionFlagger): Disposable {
@@ -107,7 +123,8 @@ export class PermissionBroker implements Disposable {
   }
 
   private ask(requestId: string, r: PermissionRequest, flag: string | undefined): Promise<PermissionDecision> {
-    if (!flag && this.alwaysKinds.has(r.kind)) {
+    const always = this.alwaysKinds.has(r.kind);
+    if (!flag && (always || this.modeKinds.has(r.kind))) {
       this.o.emit({
         type: 'permissionResolved',
         requestId,
@@ -117,6 +134,7 @@ export class PermissionBroker implements Disposable {
         title: r.title,
         ...(r.path ? { path: r.path } : {}),
         ...(r.command ? { command: r.command } : {}),
+        ...(!always && this.mode ? { mode: this.mode } : {}),
       });
       return Promise.resolve('allow');
     }

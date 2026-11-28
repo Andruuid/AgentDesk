@@ -17,6 +17,8 @@ describe('agentSettings', () => {
       { provider: 'copilot', model: 'claude-sonnet:1m' },
     ]);
     expect(s.defaultReasoningEffort).toBe('default');
+    expect(s.defaultMode).toBe('default');
+    expect(readAgentSettings((k) => (k === 'defaultMode' ? 'plan' : undefined)).defaultMode).toBe('plan');
   });
 
   it('parses favourites and orders a model list', () => {

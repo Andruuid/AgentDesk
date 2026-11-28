@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '../../providers/types';
 import { PermissionBroker, type PermissionRequest } from './permissionBroker';
 import { diffStat, unifiedDiff } from './unifiedDiff';
+import { modeRuleKinds } from '../../providers/modes';
 
 const edit: PermissionRequest = {
   kind: 'edit',
@@ -137,5 +138,33 @@ describe('unifiedDiff', () => {
     expect(unifiedDiff(undefined, 'x\ny\n', { path: 'n.ts' })).toBe(
       '--- /dev/null\n+++ b/n.ts\n@@ -0,0 +1,2 @@\n+x\n+y\n',
     );
+  });
+});
+
+describe('PermissionBroker mode rules', () => {
+  it('acceptEdits pre-approves edits only; bypass every kind; default asks again', async () => {
+    const { broker, events } = setup();
+    broker.setModeRules(modeRuleKinds('acceptEdits'), 'acceptEdits');
+    expect(await broker.request(edit)).toBe('allow');
+    expect(events.at(-1)).toMatchObject({ type: 'permissionResolved', by: 'rule', mode: 'acceptEdits' });
+    void broker.request({ kind: 'shell', tool: 'run', title: 'Run x' });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', kind: 'shell' });
+    broker.cancelPending();
+    broker.setModeRules(modeRuleKinds('bypass'), 'bypass');
+    expect(await broker.request({ kind: 'shell', tool: 'run', title: 'Run x' })).toBe('allow');
+    expect(broker.alwaysAllowed.size).toBe(0);
+    broker.setModeRules(modeRuleKinds('default'), 'default');
+    void broker.request(edit);
+    expect(events.at(-1)).toMatchObject({ type: 'permission', kind: 'edit' });
+  });
+
+  it('a flagged request still prompts in bypass', async () => {
+    const { broker, events } = setup();
+    broker.addFlagger((r) => (r.path?.startsWith('vault') ? 'writes into the vault' : undefined));
+    broker.setModeRules(modeRuleKinds('bypass'), 'bypass');
+    const flagged = broker.request({ ...edit, path: 'vault/x.md' });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'writes into the vault', canAlwaysAllow: false });
+    broker.respond(broker.pendingIds[0]!, 'deny');
+    expect(await flagged).toBe('deny');
   });
 });

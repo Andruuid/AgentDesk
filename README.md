@@ -80,6 +80,17 @@ the provider, else the provider's default. The **Effort** slider (`default`,
 levels get the nearest one (a note says so); the VS Code language model
 fallback has no effort setting.
 
+**Modes.** The picker first in the message box toolbar (Shift+Tab in the
+message box cycles it) sets how tools are approved, at once and mid-turn
+too: **Ask before edits** (default), **Edit automatically** (file edits are
+approved), **Plan mode** (the agent researches and proposes a plan; approve
+it in the Plan card to continue editing automatically or asking, or keep
+planning with feedback) and **Bypass permissions** (everything is approved,
+shown in the warning color). Requests that would copy vault content still ask
+in every mode. The mode is saved in the session (`mode`); new sessions start
+in `agentdesk.defaultMode`. The VS Code language model fallback has no plan
+mode.
+
 #### GitHub Copilot (default): Copilot SDK
 
 - Needs a GitHub Copilot subscription and a GitHub sign-in that the Copilot
@@ -159,6 +170,7 @@ done) is automatic and separate from the phase.
 | `agentdesk.defaultModels` | `{}` | Default model per provider for new sessions, e.g. `{ "claude-code": "opus" }`. A project's `defaultModel` wins. |
 | `agentdesk.favoriteModels` | `[]` | Favourite models (`<provider>:<model>`), listed first in the chat's model picker. |
 | `agentdesk.defaultReasoningEffort` | `default` | Reasoning effort for new sessions: `default` (model decides), `low`, `medium`, `high`, `xhigh`, `max`. |
+| `agentdesk.defaultMode` | `default` | Chat mode for new sessions: `default` (ask before edits), `acceptEdits` (edit automatically), `plan` (plan mode), `bypass` (bypass permissions; vault-leak requests still ask). |
 | `agentdesk.notifications` | `true` | Notify with "Open" when a session in a hidden or unfocused panel finishes, fails or needs input. A project turns them off with `notify: false`. |
 | `agentdesk.autoArchiveDays` | `14` | Work items in Done for longer than this are archived once a day (with Undo). `0` turns auto-archive off. |
 | `agentdesk.allowRepoLocalContext` | `false` | Offers **Create Repo-Local Context Folder** (see [Safety](#safety)). |
@@ -174,7 +186,7 @@ default provider with each provider's live status and billing (Copilot SDK
 signed in or falling back to VS Code LM; the `claude` CLI found, its version
 and login) and a Re-check button; per provider the model list with favourites
 (★, reorderable), the default model and a field for model ids the provider
-doesn't list; the reasoning effort slider; and the vault folder, worktree
+doesn't list; the reasoning effort slider; the default mode; and the vault folder, worktree
 folder, notifications, auto-archive days, repo-local context and the phases
 (read-only, edited in `settings.json`). Every change is saved to your user
 settings; the page updates live when the settings change elsewhere.

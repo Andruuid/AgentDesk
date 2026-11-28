@@ -5,12 +5,14 @@
 // must be approved individually). Once answered it shows the decision.
 
 import { memo, useContext, useState } from 'react';
+import { MODE_LABELS } from '../../../src/shared/protocol/chat';
 import type { PermissionEntry } from './chatReducer';
 import { PostContext } from './CodeBlock';
 
 type Decision = Exclude<PermissionEntry['state'], 'pending'>;
 
 export function decisionText(p: PermissionEntry): string {
+  if (p.by === 'rule' && p.mode) return `Approved by "${MODE_LABELS[p.mode]}"`;
   if (p.by === 'rule') return 'Approved by "Always for this session"';
   switch (p.state) {
     case 'allow':

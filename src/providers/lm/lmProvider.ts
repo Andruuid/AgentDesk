@@ -42,12 +42,23 @@ export class LmProvider implements AgentProvider {
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSession> {
-    return new LmSession(randomUUID(), this.port, withTools(opts), opts.model, [], sessionTools(opts));
+    const session = new LmSession(randomUUID(), this.port, withTools(opts), opts.model, [], sessionTools(opts));
+    if (opts.mode) session.setMode(opts.mode);
+    return session;
   }
 
   async resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession> {
     // vscode.lm keeps no session: the saved turns are resent with every request.
-    return new LmSession(sessionId, this.port, withTools(opts), opts.model, opts.history ?? [], sessionTools(opts));
+    const session = new LmSession(
+      sessionId,
+      this.port,
+      withTools(opts),
+      opts.model,
+      opts.history ?? [],
+      sessionTools(opts),
+    );
+    if (opts.mode) session.setMode(opts.mode);
+    return session;
   }
 
   /** S-20 model picker: the Copilot chat models, in vscode.lm's order (its first is the default). */
