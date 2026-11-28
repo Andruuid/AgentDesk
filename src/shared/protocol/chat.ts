@@ -8,6 +8,7 @@ import type { AgentEvent } from '../../providers/types';
 const MAX_PROMPT = 200_000;
 const noticeLevel = z.enum(['info', 'warning', 'error']);
 const MAX_CODE = 2_000_000;
+const MAX_ID = 500;
 
 // ---- webview → extension ----------------------------------------------------
 
@@ -26,6 +27,10 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('insertCode'), code: z.string().max(MAX_CODE) }),
   /** Code block "Copy" (S-18): through vscode.env.clipboard. */
   z.strictObject({ type: z.literal('copyCode'), code: z.string().max(MAX_CODE) }),
+  /** Model picker (S-20): the next message uses this model id. */
+  z.strictObject({ type: z.literal('setModel'), model: z.string().min(1).max(MAX_ID) }),
+  /** "Make project default" (S-20): writes `defaultModel` to the session's project.md. */
+  z.strictObject({ type: z.literal('setDefaultModel'), model: z.string().min(1).max(MAX_ID) }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -69,6 +74,32 @@ export const historyItemSchema = z.strictObject({
 });
 export type HistoryItem = z.infer<typeof historyItemSchema>;
 
+/** Theme-dependent hex colors of a palette color (projectColors.ts PALETTE_DEFAULTS). */
+const paletteColorsSchema = z.strictObject({
+  light: z.string(),
+  dark: z.string(),
+  highContrast: z.string(),
+  highContrastLight: z.string(),
+});
+
+/** What the chat header shows besides title and provider (S-20). All parts optional: an Inbox session has none. */
+export const chatHeaderSchema = z.strictObject({
+  project: z
+    .strictObject({
+      name: z.string(),
+      /** An emoji icon, shown before the name; codicon ids are not sent (no codicon font in the webview). */
+      emoji: z.string().optional(),
+      colors: paletteColorsSchema.optional(),
+    })
+    .optional(),
+  item: z.strictObject({ key: z.string().optional(), title: z.string() }).optional(),
+  phase: z.string().optional(),
+});
+export type ChatHeaderInfo = z.infer<typeof chatHeaderSchema>;
+
+export const modelOptionSchema = z.strictObject({ id: z.string(), label: z.string() });
+export type ModelOption = z.infer<typeof modelOptionSchema>;
+
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('init'),
@@ -87,6 +118,20 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('stream'), events: z.array(streamEventSchema) }),
   /** A line shown in the chat, e.g. "No editor is open" or a provider fallback (S-18). */
   z.strictObject({ type: z.literal('notice'), level: noticeLevel, text: z.string() }),
+  /** Project, item and phase for the header (S-20); re-sent when the item or project changes. */
+  z.strictObject({ type: z.literal('header'), header: chatHeaderSchema }),
+  /**
+   * The model picker (S-20). `models` empty = the provider lists none (no
+   * picker, `current` shown as text). `projectDefault` is the project's
+   * `defaultModel`; `canSetDefault` false for Inbox sessions.
+   */
+  z.strictObject({
+    type: z.literal('models'),
+    models: z.array(modelOptionSchema),
+    current: z.string().optional(),
+    projectDefault: z.string().optional(),
+    canSetDefault: z.boolean(),
+  }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 

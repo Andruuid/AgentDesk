@@ -51,12 +51,14 @@ export class LmSession implements AgentSession {
   private _status: SessionStatus = 'idle';
   /** Turns left out of the last request (a notice is shown when it changes). */
   private dropped = 0;
+  /** Model id last reported with a `session` event (S-20: re-reported after a switch). */
+  private announced: string | undefined;
 
   constructor(
     readonly sessionId: string,
     private readonly port: LmPort,
     private readonly systemContext: string,
-    private readonly preferredModel?: string,
+    private preferredModel?: string,
     /** Saved turns of a resumed session, oldest first. */
     history: readonly ChatTurn[] = [],
   ) {
@@ -86,8 +88,10 @@ export class LmSession implements AgentSession {
       this.model ??= await this.port.selectModel(this.preferredModel);
       if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
       if (!this.model) return this.fail({ code: 'modelNotFound', message: NO_MODEL_MESSAGE, retryable: true });
-      if (this.turn === 1)
+      if (this.model.id !== this.announced) {
+        this.announced = this.model.id;
         this.emitter.fire({ type: 'session', sessionId: this.sessionId, model: this.model.id, resumed: this.resumed });
+      }
 
       const history = await this.fitHistory(this.model, prompt);
       if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
@@ -166,6 +170,13 @@ export class LmSession implements AgentSession {
   private fail(e: MappedLmError): void {
     this._status = 'error';
     this.emitter.fire({ type: 'error', ...e });
+  }
+
+  /** S-20 model picker: the next turn selects `model` (a running turn keeps its model). */
+  setModel(model: string): void {
+    if (model === this.preferredModel) return;
+    this.preferredModel = model;
+    this.model = undefined;
   }
 
   respond(_requestId: string, _decision: PermissionDecision): void {

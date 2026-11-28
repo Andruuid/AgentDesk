@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SharedLock } from './sharedLock';
 import { slugify } from './slug';
 import { DEFAULT_PHASES, parseVaultConfig, readVaultConfig } from './vaultConfig';
-import { listProjects } from './vaultReader';
+import { listProjects, parseProjectFile } from './vaultReader';
 import {
   ProjectExistsError,
   VaultWriteError,
@@ -237,5 +237,14 @@ describe('updateProject (S-07)', () => {
     expect(patchFrontMatter('\uFEFF---\na: 1\n---\nbody', { b: 2 })).toBe('\uFEFF---\na: 1\nb: 2\n---\nbody');
     expect(patchFrontMatter('just body\n', { name: 'X' })).toBe('---\nname: X\n---\njust body\n');
     expect(() => patchProjectText('---\nname: A\n---\n', { defaultProvider: 'nope' as never })).toThrow(/provider/);
+  });
+
+  it('sets and removes defaultModel (S-20); readers tolerate its absence and odd values', () => {
+    const set = patchProjectText('---\nname: A\n---\nnotes\n', { defaultModel: ' gpt-4o ' });
+    expect(set).toBe('---\nname: A\ndefaultModel: gpt-4o\n---\nnotes\n');
+    expect(parseProjectFile(set).project?.defaultModel).toBe('gpt-4o');
+    expect(patchProjectText(set, { defaultModel: '' })).toBe('---\nname: A\n---\nnotes\n');
+    expect(parseProjectFile('---\nname: A\n---\n').project?.defaultModel).toBeUndefined();
+    expect(parseProjectFile('---\nname: A\ndefaultModel: [1]\n---\n').project?.defaultModel).toBeUndefined();
   });
 });

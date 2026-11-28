@@ -1,9 +1,9 @@
 // Chat webview state (useReducer). Deltas append to their message; the final
 // `message` event replaces the streamed text with the authoritative one.
 // S-19: `init` may carry the saved turns of a reopened session, a title and
-// read-only mode.
+// read-only mode. S-20: `header` (project, item, phase) and `models` (picker).
 
-import type { HistoryItem, StreamEvent } from '../../../src/shared/protocol/chat';
+import type { ChatHeaderInfo, HistoryItem, ModelOption, StreamEvent } from '../../../src/shared/protocol/chat';
 
 type Level = 'info' | 'warning' | 'error';
 
@@ -26,6 +26,17 @@ export interface ChatState {
   /** Mirrors the session: `error` after a failed turn, until the next one starts (S-18). */
   status: 'idle' | 'running' | 'error';
   nextUserId: number;
+  /** Project, item and phase (S-20); `{}` for the Inbox. */
+  header: ChatHeaderInfo;
+  /** Model picker (S-20); undefined until the host sent it. */
+  models?: ModelsState;
+}
+
+export interface ModelsState {
+  options: ModelOption[];
+  current?: string;
+  projectDefault?: string;
+  canSetDefault: boolean;
 }
 
 export type ChatAction =
@@ -40,7 +51,17 @@ export type ChatAction =
   | { type: 'title'; title: string }
   | { type: 'userSent'; text: string }
   | { type: 'stream'; events: StreamEvent[] }
-  | { type: 'notice'; level: Level; text: string };
+  | { type: 'notice'; level: Level; text: string }
+  | { type: 'header'; header: ChatHeaderInfo }
+  | {
+      type: 'models';
+      models: ModelOption[];
+      current?: string;
+      projectDefault?: string;
+      canSetDefault: boolean;
+    }
+  /** The user picked a model; shown at once, the host confirms with `models`. */
+  | { type: 'modelPicked'; model: string };
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -48,6 +69,7 @@ export const initialChatState: ChatState = {
   readOnly: false,
   status: 'idle',
   nextUserId: 1,
+  header: {},
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -85,6 +107,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return action.events.reduce(applyEvent, state);
     case 'notice':
       return { ...state, messages: [...state.messages, notice(state, action.text, action.level)] };
+    case 'header':
+      return { ...state, header: action.header };
+    case 'models':
+      return {
+        ...state,
+        models: {
+          options: action.models,
+          canSetDefault: action.canSetDefault,
+          ...(action.current ? { current: action.current } : {}),
+          ...(action.projectDefault ? { projectDefault: action.projectDefault } : {}),
+        },
+      };
+    case 'modelPicked':
+      return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
   }
 }
 

@@ -192,6 +192,8 @@ export interface ProjectPatch {
   readonly color?: string;
   readonly repos?: readonly string[];
   readonly defaultProvider?: (typeof PROVIDER_IDS)[number];
+  /** S-20: default model of new sessions; `''` removes it. */
+  readonly defaultModel?: string;
 }
 
 /**
@@ -218,6 +220,7 @@ export function patchProjectText(textIn: string, patch: ProjectPatch, root?: str
     }
     fm.defaultProvider = patch.defaultProvider;
   }
+  if (patch.defaultModel !== undefined) fm.defaultModel = patch.defaultModel.trim() || undefined;
   const next = patchFrontMatter(textIn, fm, 'project.md');
   const parsed = parseProjectFile(next);
   if (!parsed.project) throw new VaultWriteError(`project.md would be invalid: ${parsed.warning}`);

@@ -193,3 +193,37 @@ describe('history over the model limit (S-19)', () => {
     expect(calls[0]?.history).toHaveLength(2);
   });
 });
+
+describe('LmSession model switch (S-20)', () => {
+  it('the next message uses the picked model and reports it with a session event', async () => {
+    const asked: (string | undefined)[] = [];
+    const model = (id: string): LmModelPort => ({
+      id,
+      async *stream() {
+        yield `from ${id}`;
+      },
+    });
+    const port: LmPort = {
+      selectModel: async (preferred) => {
+        asked.push(preferred);
+        return model(preferred ?? 'gpt-default');
+      },
+    };
+    const s = new LmSession('s1', port, '', 'gpt-a');
+    const events = record(s);
+    await s.send('one');
+    await s.send('two');
+    s.setModel('gpt-b');
+    await s.send('three');
+    expect(asked).toEqual(['gpt-a', 'gpt-b']);
+    expect(events.filter((e) => e.type === 'session').map((e) => (e as { model?: string }).model)).toEqual([
+      'gpt-a',
+      'gpt-b',
+    ]);
+    expect(events.filter((e) => e.type === 'message').map((e) => (e as { text: string }).text)).toEqual([
+      'from gpt-a',
+      'from gpt-a',
+      'from gpt-b',
+    ]);
+  });
+});

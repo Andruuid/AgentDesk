@@ -1,5 +1,6 @@
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
 import { type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
+import { ChatHeader } from './ChatHeader';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
 import { Markdown } from './Markdown';
@@ -47,12 +48,19 @@ export function ChatApp({ post }: ChatAppProps) {
   return (
     <PostContext.Provider value={post}>
       <div className="chat">
-        <header className="chat-header">
-          <span className="chat-title">{state.title ?? 'New session'}</span>
-          {state.providerLabel && <span className="chat-provider">{state.providerLabel}</span>}
-          {state.status === 'error' && <span className="chat-status chat-status-error">Error</span>}
-          {state.readOnly && <span className="chat-status">Read-only</span>}
-        </header>
+        <ChatHeader
+          title={state.title}
+          providerLabel={state.providerLabel}
+          header={state.header}
+          models={state.models}
+          status={state.status}
+          readOnly={state.readOnly}
+          onPickModel={(model) => {
+            dispatch({ type: 'modelPicked', model });
+            post({ type: 'setModel', model });
+          }}
+          onMakeDefault={(model) => post({ type: 'setDefaultModel', model })}
+        />
         <main className="chat-messages" aria-live="polite">
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (

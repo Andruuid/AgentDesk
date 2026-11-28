@@ -5,6 +5,10 @@
 // S-19: every panel gets a ChatController (thin dispatcher) with the
 // SessionPersistence module; sessions are created in a work item (tree
 // context) or the Inbox (palette), and saved ones reopen with their history.
+// S-20: the palette uses the active work item (else the Inbox); an item
+// session runs in its worktree / repo with the item's context
+// (chat/sessionContext.ts) and gets the header and model picker modules
+// (chat/chatHeaderInfo.ts, chat/modelChoice.ts).
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,15 +25,23 @@ import {
 import { EchoProvider } from '../../providers/echo/echoProvider';
 import { LmProvider } from '../../providers/lm/lmProvider';
 import { ProviderRegistry, type ResolvedProvider } from '../../providers/registry';
-import type { AgentProvider, AgentSession, ProviderId } from '../../providers/types';
+import type { ItemEntry } from '../../core/vault/itemRepo';
+import { updateProject } from '../../core/vault/vaultWriter';
+import type { AgentProvider, AgentSession, ModelInfo, ProviderId } from '../../providers/types';
 import { ChatController } from '../chat/chatController';
+import { ChatHeaderModule } from '../chat/chatHeaderInfo';
+import { chooseModel, ModelChoiceModule } from '../chat/modelChoice';
+import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext';
 import { LastEditorTracker } from '../chat/insertAtCursor';
 import { editClosedSession, historyItems, SessionPersistence } from '../chat/sessionPersistence';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
+import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
+import { ProjectNode } from '../tree/nodes/projectNode';
 import { OPEN_SESSION_COMMAND, SessionNode } from '../tree/nodes/sessionNode';
 import { ChatPanel } from '../webviews/chatPanel';
 import type { Feature, FeatureContext } from './index';
+import { EDIT_PROJECT_COMMAND } from './projects';
 
 export const NEW_SESSION_COMMAND = 'agentdesk.newSession';
 export { OPEN_SESSION_COMMAND };
@@ -68,26 +80,79 @@ function isTestMode(ctx: FeatureContext): boolean {
   return ctx.extension.extensionMode === vscode.ExtensionMode.Test;
 }
 
-function cwd(): string {
+function inboxCwd(): string {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
 }
 
-/** From an item node: in that item. Otherwise (palette, Inbox node): in the Inbox. S-20 adds the active item. */
+/**
+ * Where a session in `item` (undefined = Inbox) runs. Undefined when the
+ * item's project has no repo: then "Edit Project" is offered instead.
+ */
+async function placeFor(ctx: FeatureContext, item: ItemEntry | undefined): Promise<SessionPlace | undefined> {
+  if (!item) return inboxPlace(inboxCwd());
+  const project = ctx.catalog.project(item.projectSlug);
+  const result = await itemPlace(item, project);
+  if (result.ok) return result.place;
+  const edit = 'Edit Project';
+  void vscode.window.showWarningMessage(`AgentDesk: ${result.message}`, edit).then((picked) => {
+    if (picked === edit) void vscode.commands.executeCommand(EDIT_PROJECT_COMMAND, project && new ProjectNode(project));
+  });
+  return undefined;
+}
+
+async function listModels(ctx: FeatureContext, provider: AgentProvider): Promise<ModelInfo[]> {
+  try {
+    return (await provider.listModels?.()) ?? [];
+  } catch (err) {
+    ctx.log.warn(`Listing the models of ${provider.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+}
+
+/**
+ * From an item node: in that item. From the Inbox node: in the Inbox. From
+ * the palette: in the active work item (S-09), else the Inbox.
+ */
 async function newSession(s: Services, node?: AgentDeskNode): Promise<ChatController | undefined> {
   const { ctx } = s;
-  const item = node instanceof ItemNode ? node.entry : undefined;
+  await ctx.catalog.ready();
+  const item =
+    node instanceof ItemNode
+      ? (ctx.catalog.item(node.entry.id) ?? node.entry)
+      : node instanceof InboxNode
+        ? undefined
+        : ctx.activeItem.get();
   try {
+    const place = await placeFor(ctx, item);
+    if (!place) return undefined;
     const { provider, notice } = await selectProvider(ctx, s.registry);
     if (notice) ctx.log.info(notice);
-    const session = await provider.startSession({ cwd: cwd(), extraReadDirs: [], systemContext: '' });
+    const models = await listModels(ctx, provider);
+    const projectDefault = item && ctx.catalog.project(item.projectSlug)?.project?.defaultModel;
+    const choice = chooseModel(models, projectDefault, 'project default');
+    const session = await provider.startSession({
+      cwd: place.cwd,
+      extraReadDirs: place.extraReadDirs,
+      systemContext: place.systemContext,
+      model: choice.model,
+    });
     const doc: SessionDocument = {
-      meta: newSessionMeta({ id: session.sessionId, provider: provider.id, workItem: item?.id }),
+      meta: newSessionMeta({ id: session.sessionId, provider: provider.id, workItem: item?.id, model: choice.model }),
       turns: [],
     };
     const dir = item ? itemSessionsDir(item.dir) : inboxSessionsDir(ctx.vaultRoot());
-    ctx.log.info(`Chat session ${session.sessionId} started with provider "${provider.id}" in ${item?.id ?? 'Inbox'}`);
-    const controller = openPanel(s, { doc, writer: new SessionFileWriter(dir, deps(ctx)), session, provider });
-    if (notice) controller.notice('info', notice);
+    const using = choice.model ? ` (${choice.model})` : '';
+    ctx.log.info(
+      `Chat session ${session.sessionId} started with provider "${provider.id}"${using} in ${item?.id ?? 'Inbox'}, cwd ${place.cwd}`,
+    );
+    const controller = openPanel(s, {
+      doc,
+      writer: new SessionFileWriter(dir, deps(ctx)),
+      session,
+      provider,
+      models,
+    });
+    for (const n of [notice, choice.notice, ...place.notices]) if (n) controller.notice('info', n);
     return controller;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -135,13 +200,28 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
   }
   const doc: SessionDocument = { meta, turns: parsed.turns };
   let session: AgentSession | undefined;
+  let models: ModelInfo[] = [];
   if (provider && !parsed.problems.length) {
     try {
+      await ctx.catalog.ready();
+      const item = meta.workItem ? ctx.catalog.item(meta.workItem) : undefined;
+      if (meta.workItem && !item) notices.push(`The work item ${meta.workItem} of this session was not found.`);
+      const placed = item ? await itemPlace(item, ctx.catalog.project(item.projectSlug)) : undefined;
+      // Reopening is never refused: without a repo the session runs in the Inbox folder.
+      if (placed && !placed.ok) notices.push(placed.message);
+      const place = placed?.ok ? placed.place : inboxPlace(inboxCwd());
+      notices.push(...place.notices);
+      models = await listModels(ctx, provider);
+      const projectDefault = item && ctx.catalog.project(item.projectSlug)?.project?.defaultModel;
+      const choice = meta.model
+        ? chooseModel(models, meta.model, 'session')
+        : chooseModel(models, projectDefault, 'project default');
+      if (choice.notice) notices.push(choice.notice);
       session = await provider.resumeSession(meta.id, {
-        cwd: cwd(),
-        extraReadDirs: [],
-        systemContext: '',
-        model: meta.model,
+        cwd: place.cwd,
+        extraReadDirs: place.extraReadDirs,
+        systemContext: place.systemContext,
+        model: choice.model,
         history: historyFromTurns(parsed.turns),
       });
     } catch (err) {
@@ -151,14 +231,20 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
     }
   }
   const writer = new SessionFileWriter(path.dirname(file), deps(ctx), file);
-  const controller = openPanel(s, { doc, writer, session, provider });
+  const controller = openPanel(s, { doc, writer, session, provider, models });
   for (const n of notices) controller.notice('warning', n);
   return controller;
 }
 
 function openPanel(
   s: Services,
-  o: { doc: SessionDocument; writer: SessionFileWriter; session?: AgentSession; provider?: AgentProvider },
+  o: {
+    doc: SessionDocument;
+    writer: SessionFileWriter;
+    session?: AgentSession;
+    provider?: AgentProvider;
+    models?: readonly ModelInfo[];
+  },
 ): ChatController {
   const { ctx } = s;
   const { doc, session, provider } = o;
@@ -172,7 +258,9 @@ function openPanel(
     snapshot: () => ({ title: doc.meta.title, history: historyItems(doc.turns) }),
   });
   s.controllers.add(controller);
+  controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
   if (session) {
+    controller.register(modelChoice(ctx, doc, session, o.models ?? [], controller));
     const persistence = new SessionPersistence(
       doc,
       o.writer,
@@ -230,6 +318,39 @@ function openPanel(
   }
   controller.onDidDispose(() => s.controllers.delete(controller));
   return controller;
+}
+
+function modelChoice(
+  ctx: FeatureContext,
+  doc: SessionDocument,
+  session: AgentSession,
+  models: readonly ModelInfo[],
+  controller: ChatController,
+): ModelChoiceModule {
+  const slug = (): string | undefined =>
+    doc.meta.workItem ? ctx.catalog.item(doc.meta.workItem)?.projectSlug : undefined;
+  return new ModelChoiceModule({
+    models,
+    current: doc.meta.model,
+    session,
+    view: controller,
+    projectDefault: () => {
+      const p = slug();
+      return p ? ctx.catalog.project(p)?.project?.defaultModel : undefined;
+    },
+    writeProjectDefault: doc.meta.workItem
+      ? async (model) => {
+          if (!ctx.writeLock.isWritable) throw new Error('the vault is write-locked.');
+          const p = slug();
+          if (!p) throw new Error('the work item of this session was not found.');
+          const { file, changed } = await updateProject(ctx.vaultRoot(), p, { defaultModel: model }, deps(ctx));
+          if (changed) await ctx.catalog.applyChanges([{ path: file, kind: 'changed' }]);
+        }
+      : undefined,
+    recordModel: (model) => {
+      doc.meta.model = model;
+    },
+  });
 }
 
 /** Session QuickPick from the catalog (palette use without a tree node), newest first. */

@@ -5,7 +5,8 @@
 //
 // Conflict rule: concerns live in their own modules under src/ui/chat/ and
 // register here with `register(module)`: persistence (sessionPersistence.ts,
-// S-19); later status (S-21), tools and permissions (S-22), files touched
+// S-19), header (chatHeaderInfo.ts, S-20), model choice (modelChoice.ts,
+// S-20); later status (S-21), tools and permissions (S-22), files touched
 // (S-23), mentions (S-25), handoff (S-26), provider event mapping (S-35+).
 
 import type * as vscode from 'vscode';
@@ -20,8 +21,15 @@ export interface ChatModule {
   onUserMessage?(text: string): void;
   /** Every session event, in order. */
   onEvent?(e: AgentEvent): void;
+  /** The webview (re)loaded and got `init`: post the module's current state (S-20). */
+  onReady?(): void;
+  /** A webview message the controller does not handle itself (S-20: setModel, setDefaultModel). */
+  onWebviewMessage?(msg: ModuleMessage): void;
   dispose?(): void;
 }
+
+/** Webview messages handed to the modules. */
+export type ModuleMessage = Exclude<SessionMessage, { type: 'ready' | 'send' | 'abort' }>;
 
 /** What the webview shows when it (re)loads. */
 export interface ChatSnapshot {
@@ -90,7 +98,8 @@ export class ChatController {
     this.o.panel.reveal();
   }
 
-  private post(msg: HostToWebview): void {
+  /** Posts to the webview; queued until its first `ready`. */
+  post(msg: HostToWebview): void {
     if (this.pending) this.pending.push(msg);
     else this.o.panel.post(msg);
   }
@@ -110,6 +119,7 @@ export class ChatController {
         const queued = this.pending ?? [];
         this.pending = undefined;
         for (const m of queued) this.o.panel.post(m);
+        for (const m of this.modules) this.safe(() => m.onReady?.());
         return;
       }
       case 'send': {
@@ -126,6 +136,8 @@ export class ChatController {
       case 'abort':
         void this.o.session?.abort();
         return;
+      default:
+        for (const m of this.modules) this.safe(() => m.onWebviewMessage?.(msg));
     }
   }
 

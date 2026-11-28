@@ -81,3 +81,30 @@ describe('chat protocol: extension → webview', () => {
     expect(isStreamEvent({ type: 'status', text: 'thinking' })).toBe(false);
   });
 });
+
+describe('chat protocol S-20', () => {
+  it('accepts header, models, setModel and setDefaultModel', () => {
+    expect(
+      parseHostMessage({
+        type: 'header',
+        header: {
+          project: {
+            name: 'Shop',
+            emoji: '🛒',
+            colors: { light: '#1', dark: '#2', highContrast: '#3', highContrastLight: '#4' },
+          },
+          item: { key: 'SHOP-1', title: 'T' },
+          phase: 'Review',
+        },
+      }).ok,
+    ).toBe(true);
+    expect(parseHostMessage({ type: 'header', header: {} }).ok).toBe(true);
+    expect(
+      parseHostMessage({ type: 'models', models: [{ id: 'a', label: 'A' }], current: 'a', canSetDefault: true }).ok,
+    ).toBe(true);
+    expect(parseHostMessage({ type: 'models', models: [] }).ok).toBe(false);
+    expect(parseWebviewMessage({ type: 'setModel', model: 'gpt-4o' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'setModel', model: '' }).ok).toBe(false);
+    expect(parseWebviewMessage({ type: 'setDefaultModel', model: 'gpt-4o' }).ok).toBe(true);
+  });
+});

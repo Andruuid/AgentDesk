@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { AgentProvider, AgentSession, AskOptions, StartSessionOptions } from '../types';
+import type { AgentProvider, AgentSession, AskOptions, ModelInfo, StartSessionOptions } from '../types';
 import { type ChatTurn, type LmMessageFactory, NO_MODEL_MESSAGE, toLmMessages } from './lmMessages';
 import { type LmModelPort, type LmPort, LmSession } from './lmSession';
 
@@ -38,6 +38,12 @@ export class LmProvider implements AgentProvider {
   async resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession> {
     // vscode.lm keeps no session: the saved turns are resent with every request.
     return new LmSession(sessionId, this.port, opts.systemContext, opts.model, opts.history ?? []);
+  }
+
+  /** S-20 model picker: the Copilot chat models, in vscode.lm's order (its first is the default). */
+  async listModels(): Promise<ModelInfo[]> {
+    const models = await vscode.lm.selectChatModels({ vendor: VENDOR });
+    return models.map((m) => ({ id: m.id, label: m.name || m.family || m.id, family: m.family }));
   }
 
   async ask(prompt: string, opts: AskOptions = {}): Promise<string> {

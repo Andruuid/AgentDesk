@@ -14,7 +14,10 @@ const WEBVIEW_DIR = ['dist', 'webview'];
 export const NO_EDITOR_NOTICE = 'No editor is open. Open a file, place the cursor, then click Insert at Cursor again.';
 
 /** Messages the panel does not handle itself; they go to the chat controller. */
-export type SessionMessage = Extract<WebviewToHost, { type: 'ready' | 'send' | 'abort' }>;
+export type SessionMessage = Extract<
+  WebviewToHost,
+  { type: 'ready' | 'send' | 'abort' | 'setModel' | 'setDefaultModel' }
+>;
 
 export interface ChatPanelOptions {
   extension: vscode.ExtensionContext;
@@ -26,7 +29,7 @@ export interface ChatPanelOptions {
 export class ChatPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly messages = new vscode.EventEmitter<SessionMessage>();
-  /** ready / send / abort from the webview, already validated. */
+  /** ready / send / abort / setModel / setDefaultModel from the webview, already validated. */
   readonly onMessage = this.messages.event;
   private disposed = false;
 
