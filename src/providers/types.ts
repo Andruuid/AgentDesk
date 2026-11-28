@@ -31,8 +31,25 @@ export type AgentEvent =
       command?: string;
       diff?: string;
       canAlwaysAllow: boolean;
+      /** S-22/S-24: why this request must be approved individually ("Always" never covers it). */
+      flag?: string;
     }
-  | { type: 'permissionResolved'; requestId: string; decision: PermissionDecision; by: 'user' | 'rule' }
+  /**
+   * The answer to a `permission` event (`by: 'user'`), or a request a
+   * session rule ("Always") approved without asking (`by: 'rule'`, no
+   * `permission` event before it): then kind, title and path/command say
+   * what was approved.
+   */
+  | {
+      type: 'permissionResolved';
+      requestId: string;
+      decision: PermissionDecision;
+      by: 'user' | 'rule';
+      kind?: ToolKind;
+      title?: string;
+      path?: string;
+      command?: string;
+    }
   | {
       type: 'fileEdit';
       callId?: string;

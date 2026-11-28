@@ -6,13 +6,13 @@
 // Conflict rule: concerns live in their own modules under src/ui/chat/ and
 // register here with `register(module)`: persistence (sessionPersistence.ts,
 // S-19), header (chatHeaderInfo.ts, S-20), model choice (modelChoice.ts,
-// S-20); later status (S-21), tools and permissions (S-22), files touched
+// S-20), status (S-21), permissions (permissions.ts, S-22); later files touched
 // (S-23), mentions (S-25), handoff (S-26), provider event mapping (S-35+).
 
 import type * as vscode from 'vscode';
 import { StreamBatcher } from '../../core/chat/streamBatcher';
 import type { AgentEvent, AgentSession } from '../../providers/types';
-import { type HistoryItem, type HostToWebview, isStreamEvent } from '../../shared/protocol/chat';
+import { forWebview, type HistoryItem, type HostToWebview, isStreamEvent } from '../../shared/protocol/chat';
 import type { ChatPanel, SessionMessage } from '../webviews/chatPanel';
 
 /** A concern plugged into the controller. Every hook is optional. */
@@ -142,7 +142,7 @@ export class ChatController {
   }
 
   private dispatch(e: AgentEvent): void {
-    if (isStreamEvent(e)) this.batcher.push(e);
+    if (isStreamEvent(e)) this.batcher.push(forWebview(e));
     if (e.type === 'error') this.o.log.error(`Chat ${this.o.sessionId}: ${e.code}: ${e.message}`);
     for (const m of this.modules) this.safe(() => m.onEvent?.(e));
   }

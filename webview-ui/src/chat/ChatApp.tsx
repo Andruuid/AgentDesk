@@ -4,6 +4,8 @@ import { ChatHeader } from './ChatHeader';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
 import { Markdown } from './Markdown';
+import { PermissionPrompt } from './PermissionPrompt';
+import { ToolCall } from './ToolCall';
 
 export interface ChatAppProps {
   post(message: WebviewToHost): void;
@@ -64,7 +66,7 @@ export function ChatApp({ post }: ChatAppProps) {
         <main className="chat-messages" aria-live="polite">
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (
-            <Message key={m.id} message={m} />
+            <Message key={m.id} message={m} readOnly={state.readOnly} />
           ))}
           <div ref={endRef} />
         </main>
@@ -96,7 +98,9 @@ export function ChatApp({ post }: ChatAppProps) {
 }
 
 /** Memoized: while streaming, only the message whose text changed re-renders (and in it, only the last block). */
-const Message = memo(function Message({ message }: { message: ChatMessage }) {
+const Message = memo(function Message({ message, readOnly }: { message: ChatMessage; readOnly: boolean }) {
+  if (message.tool) return <ToolCall tool={message.tool} />;
+  if (message.permission) return <PermissionPrompt permission={message.permission} readOnly={readOnly} />;
   const cls = [
     'msg',
     `msg-${message.role}`,

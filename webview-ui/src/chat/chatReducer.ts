@@ -2,17 +2,50 @@
 // `message` event replaces the streamed text with the authoritative one.
 // S-19: `init` may carry the saved turns of a reopened session, a title and
 // read-only mode. S-20: `header` (project, item, phase) and `models` (picker).
+// S-22: tool calls are entries (`tool:<callId>`) that their result
+// completes; permission prompts are entries (`perm:<requestId>`) that
+// `permissionResolved` answers (a rule approval adds an answered entry).
 
 import type { ChatHeaderInfo, HistoryItem, ModelOption, StreamEvent } from '../../../src/shared/protocol/chat';
 
 type Level = 'info' | 'warning' | 'error';
+type ToolKind = Extract<StreamEvent, { type: 'toolCall' }>['kind'];
+type Decision = Extract<StreamEvent, { type: 'permissionResolved' }>['decision'];
+
+export interface ToolEntry {
+  callId: string;
+  tool: string;
+  kind: ToolKind;
+  title: string;
+  input?: unknown;
+  status: 'running' | 'ok' | 'failed';
+  output: string;
+  error?: string;
+}
+
+export interface PermissionEntry {
+  requestId: string;
+  kind: ToolKind;
+  title: string;
+  detail?: string;
+  path?: string;
+  command?: string;
+  diff?: string;
+  canAlwaysAllow: boolean;
+  flag?: string;
+  /** `pending` until answered. */
+  state: 'pending' | Decision;
+  by?: 'user' | 'rule';
+}
 
 export interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'notice';
+  role: 'user' | 'assistant' | 'notice' | 'tool' | 'permission';
   text: string;
   streaming?: boolean;
   level?: Level;
+  tool?: ToolEntry;
+  permission?: PermissionEntry;
 }
 
 export interface ChatState {
@@ -76,14 +109,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'init': {
       // A re-sent init (the webview was reloaded) replaces the shown history.
-      const messages = action.history
-        ? action.history.map((h, i): ChatMessage => ({
-            id: `history:${i}`,
-            role: h.role,
-            text: h.text,
-            ...(h.level ? { level: h.level } : {}),
-          }))
-        : state.messages;
+      const messages = action.history ? action.history.map(fromHistory) : state.messages;
       return {
         ...state,
         sessionId: action.sessionId,
@@ -144,17 +170,115 @@ function applyEvent(state: ChatState, e: StreamEvent): ChatState {
       return { ...state, messages };
     }
     case 'done': {
-      const messages = state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+      const messages = state.messages.map(settle);
       if (e.reason === 'aborted') messages.push(notice(state, 'Stopped.', 'info'));
       return { ...state, busy: false, status: 'idle', messages };
     }
     case 'error': {
-      const messages = state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+      const messages = state.messages.map(settle);
       return { ...state, busy: false, status: 'error', messages: [...messages, notice(state, e.message, 'error')] };
     }
     case 'notice':
       return { ...state, messages: [...state.messages, notice(state, e.text, e.level)] };
+    case 'toolCall': {
+      const tool: ToolEntry = {
+        callId: e.callId,
+        tool: e.tool,
+        kind: e.kind,
+        title: e.title,
+        ...(e.input !== undefined ? { input: e.input } : {}),
+        status: 'running',
+        output: '',
+      };
+      return upsert(state, { id: `tool:${e.callId}`, role: 'tool', text: e.title, tool });
+    }
+    case 'toolOutput':
+      return updateTool(state, e.callId, (t) => ({ ...t, output: t.output + e.text }));
+    case 'toolResult':
+      return updateTool(state, e.callId, (t) => ({
+        ...t,
+        status: e.ok ? 'ok' : 'failed',
+        output: e.output,
+        ...(e.error ? { error: e.error } : {}),
+      }));
+    case 'permission': {
+      const { type: _type, callId: _callId, ...rest } = e;
+      const permission: PermissionEntry = { ...rest, state: 'pending' };
+      return upsert(state, { id: `perm:${e.requestId}`, role: 'permission', text: e.title, permission });
+    }
+    case 'permissionResolved': {
+      const id = `perm:${e.requestId}`;
+      const i = state.messages.findIndex((m) => m.id === id);
+      if (i >= 0) {
+        const prev = state.messages[i]!;
+        const messages = state.messages.slice();
+        messages[i] = { ...prev, permission: { ...prev.permission!, state: e.decision, by: e.by } };
+        return { ...state, messages };
+      }
+      // Approved by an "Always" rule: no prompt was shown.
+      const permission: PermissionEntry = {
+        requestId: e.requestId,
+        kind: e.kind ?? 'other',
+        title: e.title ?? '',
+        ...(e.path ? { path: e.path } : {}),
+        canAlwaysAllow: false,
+        state: e.decision,
+        by: e.by,
+      };
+      return {
+        ...state,
+        messages: [...state.messages, { id, role: 'permission', text: permission.title, permission }],
+      };
+    }
   }
+}
+
+/** At turn end: streaming text stops, a tool still running did not finish. */
+function settle(m: ChatMessage): ChatMessage {
+  if (m.streaming) return { ...m, streaming: false };
+  if (m.tool?.status === 'running')
+    return { ...m, tool: { ...m.tool, status: 'failed', error: 'The tool did not finish.' } };
+  return m;
+}
+
+function fromHistory(h: HistoryItem, i: number): ChatMessage {
+  const base: ChatMessage = { id: `history:${i}`, role: h.role, text: h.text, ...(h.level ? { level: h.level } : {}) };
+  if (h.tool) {
+    const { ok, ...t } = h.tool;
+    return { ...base, id: `tool:${t.callId}`, tool: { ...t, status: ok ? 'ok' : 'failed' } };
+  }
+  if (h.permission) {
+    return {
+      ...base,
+      permission: {
+        requestId: `history:${i}`,
+        kind: 'other',
+        title: h.text,
+        canAlwaysAllow: false,
+        state: h.permission.decision,
+        by: h.permission.by,
+      },
+    };
+  }
+  return base;
+}
+
+/** Replaces the message with the same id (a re-sent event) or appends it. */
+function upsert(state: ChatState, message: ChatMessage): ChatState {
+  const i = state.messages.findIndex((m) => m.id === message.id);
+  if (i < 0) return { ...state, messages: [...state.messages, message] };
+  const messages = state.messages.slice();
+  messages[i] = message;
+  return { ...state, messages };
+}
+
+function updateTool(state: ChatState, callId: string, fn: (t: ToolEntry) => ToolEntry): ChatState {
+  const i = state.messages.findIndex((m) => m.id === `tool:${callId}`);
+  const prev = state.messages[i];
+  if (!prev?.tool) return state;
+  const messages = state.messages.slice();
+  messages[i] = { ...prev, tool: fn(prev.tool) };
+  return { ...state, messages };
 }
 
 function notice(state: ChatState, text: string, level: Level): ChatMessage {

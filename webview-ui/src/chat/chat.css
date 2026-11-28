@@ -205,3 +205,130 @@ button.secondary:hover {
 }
 
 /* .md, code blocks and highlight.js colors: ../shared/markdown.css */
+
+/* Tool calls (S-22): one collapsed line, expandable to input and output. */
+.tool {
+  align-self: stretch;
+  font-size: 0.9em;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+}
+
+.tool > summary {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 3px 8px;
+  cursor: pointer;
+  color: var(--vscode-descriptionForeground);
+}
+
+.tool-title {
+  color: var(--vscode-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-kind {
+  margin-left: auto;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.tool-ok .tool-mark {
+  color: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+}
+
+.tool-failed .tool-mark,
+.tool-error {
+  color: var(--vscode-errorForeground);
+}
+
+.tool-section {
+  padding: 4px 8px;
+  border-top: 1px solid var(--vscode-panel-border);
+}
+
+.tool-label {
+  color: var(--vscode-descriptionForeground);
+  margin-bottom: 2px;
+}
+
+.tool pre,
+.permission pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+}
+
+/* Inline permission prompt (S-22); flagged requests (S-24) in red. */
+.permission {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+}
+
+.permission:not(.permission-pending) {
+  border-color: var(--vscode-panel-border);
+  font-size: 0.9em;
+}
+
+.permission-flagged {
+  border-color: var(--vscode-errorForeground);
+}
+
+.permission-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.permission-title {
+  font-weight: 600;
+}
+
+.permission-detail,
+.permission-state {
+  color: var(--vscode-descriptionForeground);
+}
+
+.permission-deny .permission-state {
+  color: var(--vscode-errorForeground);
+}
+
+.permission-flag {
+  color: var(--vscode-errorForeground);
+  font-weight: 600;
+}
+
+.permission-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.permission-actions button {
+  align-self: auto;
+}
+
+.diff-add {
+  background: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+}
+
+.diff-del {
+  background: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+}
+
+.diff-hunk,
+.diff-file {
+  color: var(--vscode-descriptionForeground);
+}

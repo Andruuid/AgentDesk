@@ -9,6 +9,12 @@ const MAX_PROMPT = 200_000;
 const noticeLevel = z.enum(['info', 'warning', 'error']);
 const MAX_CODE = 2_000_000;
 const MAX_ID = 500;
+/** Tool output and diffs sent to the webview are cut here (the transcript keeps everything). */
+export const WEBVIEW_OUTPUT_MAX = 64 * 1024;
+/** Tool input (JSON) shown in the webview is cut here. */
+export const WEBVIEW_INPUT_MAX = 4 * 1024;
+const toolKind = z.enum(['read', 'edit', 'shell', 'search', 'web', 'mcp', 'other']);
+const permissionDecision = z.enum(['allow', 'allowAlways', 'deny']);
 
 // ---- webview → extension ----------------------------------------------------
 
@@ -31,12 +37,18 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('setModel'), model: z.string().min(1).max(MAX_ID) }),
   /** "Make project default" (S-20): writes `defaultModel` to the session's project.md. */
   z.strictObject({ type: z.literal('setDefaultModel'), model: z.string().min(1).max(MAX_ID) }),
+  /** Inline permission prompt answer (S-22): Approve / Deny / Always for this session. */
+  z.strictObject({
+    type: z.literal('permission'),
+    requestId: z.string().min(1).max(MAX_ID),
+    decision: permissionDecision,
+  }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
 // ---- extension → webview ----------------------------------------------------
 
-/** The AgentEvents the chat webview renders. S-22/S-23 add tool, permission and file events. */
+/** The AgentEvents the chat webview renders. S-22: tool and permission events; S-23 adds file events. */
 export const streamEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('turnStart'), turnId: z.string() }),
   z.strictObject({ type: z.literal('textDelta'), messageId: z.string(), text: z.string() }),
@@ -54,6 +66,51 @@ export const streamEventSchema = z.discriminatedUnion('type', [
   }),
   /** A transcript notice from the provider, e.g. older turns left out (S-19). */
   z.strictObject({ type: z.literal('notice'), level: noticeLevel, text: z.string(), code: z.string().optional() }),
+  z.strictObject({
+    type: z.literal('toolCall'),
+    callId: z.string(),
+    tool: z.string(),
+    kind: toolKind,
+    title: z.string(),
+    input: z.unknown(),
+  }),
+  z.strictObject({
+    type: z.literal('toolOutput'),
+    callId: z.string(),
+    stream: z.enum(['stdout', 'stderr']),
+    text: z.string(),
+  }),
+  z.strictObject({
+    type: z.literal('toolResult'),
+    callId: z.string(),
+    ok: z.boolean(),
+    output: z.string(),
+    error: z.string().optional(),
+    exitCode: z.number().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('permission'),
+    requestId: z.string(),
+    callId: z.string().optional(),
+    kind: toolKind,
+    title: z.string(),
+    detail: z.string().optional(),
+    path: z.string().optional(),
+    command: z.string().optional(),
+    diff: z.string().optional(),
+    canAlwaysAllow: z.boolean(),
+    flag: z.string().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('permissionResolved'),
+    requestId: z.string(),
+    decision: permissionDecision,
+    by: z.enum(['user', 'rule']),
+    kind: toolKind.optional(),
+    title: z.string().optional(),
+    path: z.string().optional(),
+    command: z.string().optional(),
+  }),
 ]);
 export type StreamEvent = z.infer<typeof streamEventSchema>;
 export type StreamEventType = StreamEvent['type'];
@@ -64,13 +121,35 @@ export const STREAM_EVENT_TYPES: ReadonlySet<string> = new Set<StreamEventType>(
   'done',
   'error',
   'notice',
+  'toolCall',
+  'toolOutput',
+  'toolResult',
+  'permission',
+  'permissionResolved',
 ]);
 
-/** One saved turn shown when a session opens (S-19). */
+/** A saved tool call (S-22), shown collapsed like a live one. */
+export const toolViewSchema = z.strictObject({
+  callId: z.string(),
+  tool: z.string(),
+  kind: toolKind,
+  title: z.string(),
+  ok: z.boolean(),
+  output: z.string(),
+  error: z.string().optional(),
+});
+export type ToolView = z.infer<typeof toolViewSchema>;
+
+/**
+ * One saved turn shown when a session opens (S-19). S-22: `tool` turns
+ * (with `tool`) and answered `permission` turns (with `permission`).
+ */
 export const historyItemSchema = z.strictObject({
-  role: z.enum(['user', 'assistant', 'notice']),
+  role: z.enum(['user', 'assistant', 'notice', 'tool', 'permission']),
   text: z.string(),
   level: noticeLevel.optional(),
+  tool: toolViewSchema.optional(),
+  permission: z.strictObject({ decision: permissionDecision, by: z.enum(['user', 'rule']) }).optional(),
 });
 export type HistoryItem = z.infer<typeof historyItemSchema>;
 
@@ -142,6 +221,40 @@ void _streamMatchesAgent;
 
 export function isStreamEvent(e: AgentEvent): e is Extract<AgentEvent, { type: StreamEventType }> {
   return STREAM_EVENT_TYPES.has(e.type);
+}
+
+/** `text` cut to `max` characters with a note (webview display only). */
+export function clampText(text: string, max: number = WEBVIEW_OUTPUT_MAX): string {
+  if (text.length <= max) return text;
+  const more = (text.length - max).toLocaleString('en-US');
+  return `${text.slice(0, max)}\n… (${more} more characters in the transcript)`;
+}
+
+/**
+ * A stream event as posted to the webview (S-22): big tool output, input
+ * and diffs are cut, so a 2 MB file read never crosses the webview
+ * boundary. The transcript gets the original event.
+ */
+export function forWebview(e: StreamEvent): StreamEvent {
+  switch (e.type) {
+    case 'toolResult':
+      return e.output.length > WEBVIEW_OUTPUT_MAX ? { ...e, output: clampText(e.output) } : e;
+    case 'toolOutput':
+      return e.text.length > WEBVIEW_OUTPUT_MAX ? { ...e, text: clampText(e.text) } : e;
+    case 'toolCall': {
+      let json: string;
+      try {
+        json = JSON.stringify(e.input) ?? '';
+      } catch {
+        json = String(e.input);
+      }
+      return json.length > WEBVIEW_INPUT_MAX ? { ...e, input: clampText(json, WEBVIEW_INPUT_MAX) } : e;
+    }
+    case 'permission':
+      return e.diff && e.diff.length > WEBVIEW_OUTPUT_MAX ? { ...e, diff: clampText(e.diff) } : e;
+    default:
+      return e;
+  }
 }
 
 // ---- guards ------------------------------------------------------------------

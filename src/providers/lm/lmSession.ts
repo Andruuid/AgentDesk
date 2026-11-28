@@ -3,7 +3,12 @@
 // vscode.lm. The session keeps earlier turns in memory and sends them with
 // every request. S-19: a resumed session starts with the saved turns, and a
 // history over the model's input limit drops its oldest turns with a notice.
+// S-22: with tools (and a model port that supports `request`) a turn runs
+// the tool loop (toolLoop.ts); permission prompts go through the session's
+// PermissionBroker (`respond`); Stop and dispose deny pending prompts. Only
+// the turn's text is kept as history, not the tool exchanges.
 
+import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { Emitter } from '../emitter';
 import type { AgentEvent, AgentSession, PermissionDecision, SessionStatus } from '../types';
 import {
@@ -15,6 +20,7 @@ import {
   firstKeptTurn,
   mapLmError,
 } from './lmMessages';
+import { type LmResponsePart, type LmToolDef, type LoopMessage, type LoopTool, runToolLoop } from './toolLoop';
 
 export interface LmModelPort {
   readonly id: string;
@@ -33,6 +39,16 @@ export interface LmModelPort {
     prompt: string,
     signal: AbortSignal,
   ): AsyncIterable<string>;
+  /**
+   * S-22: one request with tools (`sendRequest` with `tools`); yields text
+   * and tool-call parts. Without it the session never offers tools.
+   */
+  request?(
+    systemContext: string,
+    messages: readonly LoopMessage[],
+    tools: readonly LmToolDef[],
+    signal: AbortSignal,
+  ): AsyncIterable<LmResponsePart>;
 }
 
 export interface LmPort {
@@ -53,6 +69,8 @@ export class LmSession implements AgentSession {
   private dropped = 0;
   /** Model id last reported with a `session` event (S-20: re-reported after a switch). */
   private announced: string | undefined;
+  /** S-22: permission prompts of this session's tools. */
+  readonly permissions: PermissionBroker;
 
   constructor(
     readonly sessionId: string,
@@ -61,7 +79,10 @@ export class LmSession implements AgentSession {
     private preferredModel?: string,
     /** Saved turns of a resumed session, oldest first. */
     history: readonly ChatTurn[] = [],
+    /** S-22: tools the model may call. */
+    private readonly tools: readonly LoopTool[] = [],
   ) {
+    this.permissions = new PermissionBroker({ emit: (e) => this.emitter.fire(e), idPrefix: sessionId });
     this.history = history.map((t) => ({ ...t }));
     this.resumed = history.length > 0;
   }
@@ -95,6 +116,23 @@ export class LmSession implements AgentSession {
 
       const history = await this.fitHistory(this.model, prompt);
       if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
+      const model = this.model;
+      if (this.tools.length && model.request) {
+        const r = await runToolLoop({
+          request: (messages, defs, signal) => model.request!(this.systemContext, messages, defs, signal),
+          history,
+          prompt,
+          tools: this.tools,
+          turnId,
+          signal: controller.signal,
+          emit: (e) => this.emitter.fire(e),
+          permissions: this.permissions,
+        });
+        this.history.push({ role: 'user', text: prompt }, { role: 'assistant', text: r.text });
+        this._status = 'idle';
+        this.emitter.fire({ type: 'done', reason: r.reason, text: r.text });
+        return;
+      }
       for await (const chunk of this.model.stream(this.systemContext, history, prompt, controller.signal)) {
         if (controller.signal.aborted) break;
         if (!chunk) continue;
@@ -179,16 +217,19 @@ export class LmSession implements AgentSession {
     this.model = undefined;
   }
 
-  respond(_requestId: string, _decision: PermissionDecision): void {
-    // vscode.lm chat runs no tools in S-18, so it never asks for permission.
+  respond(requestId: string, decision: PermissionDecision): void {
+    this.permissions.respond(requestId, decision);
   }
 
   async abort(): Promise<void> {
     this.controller?.abort();
+    this.permissions.cancelPending();
   }
 
   async dispose(): Promise<void> {
     this.controller?.abort();
+    // Panel closed: a pending prompt resolves as denied.
+    this.permissions.dispose();
     this.emitter.dispose();
   }
 }

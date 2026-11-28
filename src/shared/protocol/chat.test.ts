@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isStreamEvent, parseHostMessage, parseWebviewMessage } from './chat';
+import { forWebview, isStreamEvent, parseHostMessage, parseWebviewMessage, WEBVIEW_OUTPUT_MAX } from './chat';
 
 describe('chat protocol: webview → extension', () => {
   it('accepts the known messages', () => {
@@ -106,5 +106,39 @@ describe('chat protocol S-20', () => {
     expect(parseWebviewMessage({ type: 'setModel', model: 'gpt-4o' }).ok).toBe(true);
     expect(parseWebviewMessage({ type: 'setModel', model: '' }).ok).toBe(false);
     expect(parseWebviewMessage({ type: 'setDefaultModel', model: 'gpt-4o' }).ok).toBe(true);
+  });
+});
+
+describe('chat protocol S-22', () => {
+  it('accepts permission answers and tool / permission stream events', () => {
+    expect(parseWebviewMessage({ type: 'permission', requestId: 's:p1', decision: 'allowAlways' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'permission', requestId: 's:p1', decision: 'yes' }).ok).toBe(false);
+    const r = parseHostMessage({
+      type: 'stream',
+      events: [
+        { type: 'toolCall', callId: 'c1', tool: 'read_file', kind: 'read', title: 'Read a', input: { path: 'a' } },
+        { type: 'toolResult', callId: 'c1', ok: true, output: 'x' },
+        { type: 'permission', requestId: 'p1', kind: 'edit', title: 'Edit a', canAlwaysAllow: false, flag: 'vault' },
+        { type: 'permissionResolved', requestId: 'p1', decision: 'deny', by: 'user' },
+      ],
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it('forWebview cuts big tool output, input and diffs', () => {
+    const big = 'x'.repeat(WEBVIEW_OUTPUT_MAX + 10);
+    const out = forWebview({ type: 'toolResult', callId: 'c', ok: true, output: big });
+    expect(out.type === 'toolResult' && out.output).toMatch(/\n… \(10 more characters in the transcript\)$/);
+    const call = forWebview({
+      type: 'toolCall',
+      callId: 'c',
+      tool: 't',
+      kind: 'edit',
+      title: 't',
+      input: { content: big },
+    });
+    expect(call.type === 'toolCall' && typeof call.input).toBe('string');
+    const small = { type: 'toolResult' as const, callId: 'c', ok: true, output: 'ok' };
+    expect(forWebview(small)).toBe(small);
   });
 });
