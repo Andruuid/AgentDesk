@@ -349,6 +349,17 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
    * highlight it briefly. Opening a search hit sends it after `init`.
    */
   z.strictObject({ type: z.literal('revealTurn'), turn: z.number().int().nonnegative() }),
+  /**
+   * The session's working folder and its git branch, shown above the message
+   * box. `branch` is the short commit id on a detached HEAD (`detached`);
+   * both absent when the folder is not a git repository.
+   */
+  z.strictObject({
+    type: z.literal('workspace'),
+    cwd: z.string().max(4096),
+    branch: z.string().max(MAX_ID).optional(),
+    detached: z.boolean().optional(),
+  }),
   /** S-26: text put into the empty message box (Continue from a handoff); never sent by itself. */
   z.strictObject({ type: z.literal('draft'), text: z.string().max(MAX_PROMPT) }),
   /** A vault-copy notice (S-24), added or updated by `id`. */

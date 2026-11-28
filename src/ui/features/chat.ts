@@ -73,6 +73,7 @@ import { updateProject } from '../../core/vault/vaultWriter';
 import type { AgentProvider, AgentSession, ModelInfo, ProviderId } from '../../providers/types';
 import { ChatController } from '../chat/chatController';
 import { ChatHeaderModule } from '../chat/chatHeaderInfo';
+import { WorkspaceInfoModule } from '../chat/workspaceInfo';
 import { chooseModel, ModelChoiceModule, startPreference, toggleFavoriteList } from '../chat/modelChoice';
 import { EffortChoiceModule, effortLevel, parseEffort } from '../chat/effortChoice';
 import { PROVIDER_NAMES, ProviderChoiceModule, providerChoices } from '../chat/providerChoice';
@@ -531,6 +532,7 @@ function openPanel(
     });
   }
   controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
+  if (o.cwd) controller.register(new WorkspaceInfoModule({ cwd: o.cwd, git: runGit, view: controller }));
   const snapshots = snapshotStoreFor(ctx.extension, ctx.log);
   const filesTouched = new FilesTouchedModule({
     doc,

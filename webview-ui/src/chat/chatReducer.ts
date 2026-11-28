@@ -107,6 +107,14 @@ export interface ChatState {
   providers?: ProvidersState;
   /** Reasoning effort slider; undefined until the host sent it (no slider). */
   effort?: EffortState;
+  /** The session's folder and git branch, above the message box; undefined = not shown. */
+  workspace?: WorkspaceState;
+}
+
+export interface WorkspaceState {
+  cwd: string;
+  branch?: string;
+  detached?: boolean;
 }
 
 export interface ProvidersState {
@@ -163,7 +171,8 @@ export type ChatAction =
   | { type: 'filesTouched'; files: TouchedFileView[] }
   | { type: 'vaultCopy'; notice: VaultCopyView }
   | ({ type: 'mentionResults' } & MentionResults)
-  | { type: 'wrapUp'; available: boolean; running: boolean };
+  | { type: 'wrapUp'; available: boolean; running: boolean }
+  | ({ type: 'workspace' } & WorkspaceState);
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -239,6 +248,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, filesTouched: action.files };
     case 'wrapUp':
       return { ...state, wrapUp: { available: action.available, running: action.running } };
+    case 'workspace': {
+      const { type: _type, ...workspace } = action;
+      return { ...state, workspace };
+    }
     case 'mentionResults': {
       const { type: _type, ...results } = action;
       return { ...state, mentionResults: results };

@@ -1,6 +1,7 @@
 import { type FormEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
 import { type Mention, type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
 import { ChatHeader } from './ChatHeader';
+import { Composer } from './Composer';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
 import { FilesTouched } from './FilesTouched';
@@ -70,30 +71,7 @@ export function ChatApp({ post }: ChatAppProps) {
   return (
     <PostContext.Provider value={post}>
       <div className="chat">
-        <ChatHeader
-          title={state.title}
-          providerLabel={state.providerLabel}
-          billing={state.billing}
-          header={state.header}
-          models={state.models}
-          status={state.status}
-          readOnly={state.readOnly}
-          onPickModel={(model) => {
-            dispatch({ type: 'modelPicked', model });
-            post({ type: 'setModel', model });
-          }}
-          onMakeDefault={(model) => post({ type: 'setDefaultModel', model })}
-          wrapUp={state.wrapUp}
-          onWrapUp={() => post({ type: 'wrapUp' })}
-          providers={state.providers}
-          onPickProvider={(provider) => post({ type: 'setProvider', provider })}
-          onToggleFavorite={(model) => post({ type: 'toggleFavorite', model })}
-          effort={state.effort}
-          onPickEffort={(effort) => {
-            dispatch({ type: 'effortPicked', effort });
-            post({ type: 'setEffort', effort });
-          }}
-        />
+        <ChatHeader title={state.title} header={state.header} status={state.status} readOnly={state.readOnly} />
         <main className="chat-messages" aria-live="polite" ref={listRef}>
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (
@@ -104,32 +82,39 @@ export function ChatApp({ post }: ChatAppProps) {
           <div ref={endRef} />
         </main>
         <FilesTouched files={state.filesTouched} onOpen={(file) => post({ type: 'openFileTouched', file })} />
-        <form className="chat-input" onSubmit={send}>
-          <MentionInput
-            value={draft}
-            onChange={setDraft}
-            mentions={mentions}
-            onMentionsChange={setMentions}
-            results={state.mentionResults}
-            onQuery={(kind, text, requestId) => post({ type: 'mentionQuery', kind, text, requestId })}
-            onSubmit={() => send()}
-            placeholder={
-              state.readOnly
-                ? 'This session is read-only.'
-                : 'Message (Enter to send, Shift+Enter for a new line, @ for files, # for context)'
-            }
-            disabled={state.readOnly}
-          />
-          {state.busy ? (
-            <button type="button" className="secondary" onClick={() => post({ type: 'abort' })}>
-              Stop
-            </button>
-          ) : (
-            <button type="submit" disabled={!draft.trim() || state.readOnly}>
-              Send
-            </button>
-          )}
-        </form>
+        <Composer
+          workspace={state.workspace}
+          models={state.models}
+          effort={state.effort}
+          readOnly={state.readOnly}
+          busy={state.busy}
+          canSend={!!draft.trim() && !state.readOnly}
+          onSubmit={send}
+          onStop={() => post({ type: 'abort' })}
+          onPickModel={(model) => {
+            dispatch({ type: 'modelPicked', model });
+            post({ type: 'setModel', model });
+          }}
+          onPickEffort={(effort) => {
+            dispatch({ type: 'effortPicked', effort });
+            post({ type: 'setEffort', effort });
+          }}
+          input={
+            <MentionInput
+              value={draft}
+              onChange={setDraft}
+              mentions={mentions}
+              onMentionsChange={setMentions}
+              results={state.mentionResults}
+              onQuery={(kind, text, requestId) => post({ type: 'mentionQuery', kind, text, requestId })}
+              onSubmit={() => send()}
+              placeholder={
+                state.readOnly ? 'This session is read-only.' : 'Ask anything · @ for files, # for context'
+              }
+              disabled={state.readOnly}
+            />
+          }
+        />
       </div>
     </PostContext.Provider>
   );
