@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { z } from 'zod';
 import type { WebviewToHost } from '../../../src/shared/protocol/chat';
 import { ChatApp } from './ChatApp';
+import '../shared/markdown.css';
 import './chat.css';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };

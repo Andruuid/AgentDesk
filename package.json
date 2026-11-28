@@ -136,6 +136,12 @@
         "icon": "$(project)"
       },
       {
+        "command": "agentdesk.openItem",
+        "title": "Open Work Item",
+        "category": "AgentDesk",
+        "icon": "$(open-preview)"
+      },
+      {
         "command": "agentdesk.markSessionDone",
         "title": "Mark as Done",
         "category": "AgentDesk",
@@ -225,6 +231,16 @@
           "command": "agentdesk.setActiveItem",
           "when": "view == agentdesk.tree && viewItem == item",
           "group": "0_active@0"
+        },
+        {
+          "command": "agentdesk.openItem",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "1_open@0"
+        },
+        {
+          "command": "agentdesk.openItem",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "inline@2"
         },
         {
           "command": "agentdesk.markSessionDone",

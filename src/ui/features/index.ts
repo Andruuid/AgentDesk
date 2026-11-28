@@ -19,6 +19,7 @@ import { StatusBus } from '../../core/session/statusBus';
 import { boardFeature } from './board';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
+import { itemPanelFeature } from './itemPanel';
 import { itemsFeature } from './items';
 import { labelsFeature } from './labels';
 import { notificationsFeature } from './notifications';
@@ -107,6 +108,7 @@ const FEATURES: readonly Feature[] = [
   boardFeature,
   sessionStatusFeature,
   notificationsFeature,
+  itemPanelFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

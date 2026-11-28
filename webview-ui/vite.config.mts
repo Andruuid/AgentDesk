@@ -1,11 +1,11 @@
 // Builds the webviews (S-05) into dist/webview/ with stable file names
-// (chat.js/.css, board.js/.css from S-10) so the panels can reference them
-// via asWebviewUri. Output: ES module scripts only; no eval, no inline code,
-// no WebAssembly.
+// (chat.js/.css, board.js/.css from S-10, item.js/.css from S-12) so the
+// panels can reference them via asWebviewUri. Output: ES module scripts
+// only; no eval, no inline code, no WebAssembly.
 //
 // One build environment per webview, built one after the other, so every
 // bundle is self-contained: a shared chunk would be one more module import
-// to get past the CSP. Later webviews (item S-12) add an entry to WEBVIEWS.
+// to get past the CSP. A new webview adds an entry to WEBVIEWS.
 
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
@@ -13,7 +13,11 @@ import { defineConfig, type EnvironmentOptions } from 'vite';
 
 const here = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
-const WEBVIEWS = { chat: 'src/chat/main.tsx', board: 'src/board/main.tsx' } as const;
+const WEBVIEWS = {
+  chat: 'src/chat/main.tsx',
+  board: 'src/board/main.tsx',
+  item: 'src/item/main.tsx',
+} as const;
 
 export default defineConfig(({ mode }) => {
   const environment = (name: string, entry: string, first: boolean): EnvironmentOptions => ({
