@@ -438,3 +438,54 @@ function errorEvent(code: AgentErrorCode, message: string): AgentEvent {
   const retryable = code === 'rateLimit' || code === 'network' || code === 'unknown';
   return { type: 'error', code, message, retryable };
 }
+
+// ---------------------------------------------------------------- context window (chat header meter)
+
+/** The part of `SDKControlGetContextUsageResponse` (`query.getContextUsage()`) read here. */
+export interface ClaudeContextUsage {
+  totalTokens?: unknown;
+  maxTokens?: unknown;
+  categories?: readonly { id?: unknown; name?: unknown; tokens?: unknown; kind?: unknown }[];
+}
+
+/**
+ * `getContextUsage()` → `context`. Free space and the autocompact buffer stay
+ * their own rows; zero-token rows and `deferred` ones (tool schemas outside
+ * the window) are left out. Undefined without a usable total and limit.
+ */
+export function contextFromUsage(r: ClaudeContextUsage | undefined): AgentEvent | undefined {
+  const used = nonNegative(r?.totalTokens);
+  const limit = nonNegative(r?.maxTokens);
+  if (used === undefined || !limit) return undefined;
+  const categories = (Array.isArray(r?.categories) ? r.categories : []).flatMap((c) => {
+    const tokens = nonNegative(c.tokens);
+    const name = typeof c.name === 'string' ? c.name : '';
+    if (!tokens || !name || c.kind === 'deferred') return [];
+    return [{ id: typeof c.id === 'string' ? c.id : name, name, tokens }];
+  });
+  return { type: 'context', usedTokens: used, limitTokens: limit, ...(categories.length ? { categories } : {}) };
+}
+
+/**
+ * Fallback from a `result` message: used = input + cache read + cache
+ * creation tokens of `usage`, limit = `modelUsage[model].contextWindow`
+ * (`model` unknown or absent: the entry with the largest window).
+ */
+export function contextFromResult(m: ClaudeSdkMessage, model?: string): AgentEvent | undefined {
+  const u = (m.usage ?? {}) as Record<string, unknown>;
+  const input = nonNegative(u.input_tokens);
+  if (input === undefined) return undefined;
+  const used =
+    input + (nonNegative(u.cache_read_input_tokens) ?? 0) + (nonNegative(u.cache_creation_input_tokens) ?? 0);
+  const usage = (m.modelUsage && typeof m.modelUsage === 'object' ? m.modelUsage : {}) as Record<string, unknown>;
+  const windows = Object.entries(usage).map(([id, v]) => ({
+    id,
+    window: nonNegative((v as { contextWindow?: unknown } | undefined)?.contextWindow) ?? 0,
+  }));
+  const limit = windows.find((w) => w.id === model)?.window || Math.max(0, ...windows.map((w) => w.window));
+  return limit ? { type: 'context', usedTokens: used, limitTokens: limit } : undefined;
+}
+
+function nonNegative(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}

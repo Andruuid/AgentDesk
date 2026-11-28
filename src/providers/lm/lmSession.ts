@@ -134,6 +134,7 @@ export class LmSession implements AgentSession {
           permissions: this.permissions,
         });
         this.history.push({ role: 'user', text: prompt }, { role: 'assistant', text: r.text });
+        this.reportContext(model);
         this._status = 'idle';
         this.emitter.fire({ type: 'done', reason: r.reason, text: r.text });
         return;
@@ -147,6 +148,7 @@ export class LmSession implements AgentSession {
       if (controller.signal.aborted) return this.finishAborted(prompt, messageId, text);
       this.history.push({ role: 'user', text: prompt }, { role: 'assistant', text });
       this.emitter.fire({ type: 'message', messageId, text });
+      this.reportContext(model);
       this._status = 'idle';
       this.emitter.fire({ type: 'done', reason: 'completed', text });
     } catch (err) {
@@ -200,6 +202,19 @@ export class LmSession implements AgentSession {
       }
     }
     return start > 0 ? this.history.slice(start) : this.history;
+  }
+
+  /**
+   * Chat header meter: a rough figure (char estimate of the system context
+   * and the history the next request sends) against `maxInputTokens`; no
+   * breakdown, no `countTokens` calls. Nothing when the limit is unknown.
+   */
+  private reportContext(model: LmModelPort): void {
+    const limit = model.maxInputTokens;
+    if (!limit) return;
+    const kept = this.history.slice(this.dropped);
+    const used = kept.reduce((n, t) => n + estimateTokens(t.text), estimateTokens(this.systemContext));
+    this.emitter.fire({ type: 'context', usedTokens: used, limitTokens: limit });
   }
 
   /** Stop keeps the partial text, in the transcript and in the history. */

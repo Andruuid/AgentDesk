@@ -38,6 +38,8 @@ export interface SdkEvent {
   type: string;
   data?: unknown;
   ephemeral?: boolean;
+  /** Set on a sub-agent's events. */
+  agentId?: string;
 }
 
 export interface SdkErrorData {
@@ -171,6 +173,12 @@ export class CopilotEventMapper {
       }
       case 'session.error':
         return this.endTurn({ error: d as SdkErrorData });
+      case 'session.usage_info': {
+        // A sub-agent's window is not the session's.
+        if (e.agentId) return [];
+        const c = contextFromUsageInfo(d);
+        return c ? [c] : [];
+      }
       case 'session.idle': {
         if (!this.inTurn) return [];
         const out = this.flush();
@@ -330,4 +338,56 @@ function looksLikeDiff(text: string): boolean {
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
+}
+
+// ---------------------------------------------------------------- context window (chat header meter)
+
+function tokens(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+function contextEvent(
+  used: number | undefined,
+  limit: number | undefined,
+  rows: readonly [id: string, name: string, tokens: unknown][],
+): AgentEvent | undefined {
+  if (used === undefined || !limit) return undefined;
+  const categories = rows.flatMap(([id, name, t]) => {
+    const n = tokens(t);
+    return n ? [{ id, name, tokens: n }] : [];
+  });
+  return { type: 'context', usedTokens: used, limitTokens: limit, ...(categories.length ? { categories } : {}) };
+}
+
+/** `session.usage_info` (UsageInfoData) → `context`; free space = limit − current. */
+export function contextFromUsageInfo(d: Record<string, unknown>): AgentEvent | undefined {
+  const used = tokens(d.currentTokens);
+  const limit = tokens(d.tokenLimit);
+  return contextEvent(used, limit, [
+    ['systemPrompt', 'System prompt', d.systemTokens],
+    ['systemTools', 'System tools', d.toolDefinitionsTokens],
+    ['messages', 'Messages', d.conversationTokens],
+    ['freeSpace', 'Free space', used !== undefined && limit ? Math.max(0, limit - used) : undefined],
+  ]);
+}
+
+/** The part of `SessionContextAttribution` (rpc.metadata.getContextAttribution, experimental) read here. */
+export interface SdkContextAttribution {
+  totalTokens?: unknown;
+  limit?: unknown;
+  categories?: Record<string, unknown>;
+}
+
+/** `metadata.getContextAttribution().contextAttribution` → `context`, with its seven buckets. */
+export function contextFromAttribution(a: SdkContextAttribution | null | undefined): AgentEvent | undefined {
+  const c = a?.categories ?? {};
+  return contextEvent(tokens(a?.totalTokens), tokens(a?.limit), [
+    ['systemPrompt', 'System prompt', c.systemPrompt],
+    ['customInstructions', 'Custom instructions', c.customInstructions],
+    ['systemTools', 'System tools', c.systemTools],
+    ['mcpTools', 'MCP tools', c.mcpTools],
+    ['messages', 'Messages', c.messages],
+    ['freeSpace', 'Free space', c.freeSpace],
+    ['buffer', 'Buffer', c.buffer],
+  ]);
 }

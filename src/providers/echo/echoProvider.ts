@@ -48,6 +48,8 @@ class EchoSession implements AgentSession {
   private turn = 0;
   private aborted = false;
   private running = false;
+  /** Characters exchanged so far (the fake context meter grows with them). */
+  private chars = 0;
 
   get status(): SessionStatus {
     return this.running ? 'running' : 'idle';
@@ -76,6 +78,8 @@ class EchoSession implements AgentSession {
         this.emitter.fire({ type: 'textDelta', messageId, text: chunk });
         await sleep(this.delayMs);
       }
+      this.chars += prompt.length + text.length;
+      this.emitter.fire(echoContext(this.chars));
       this.emitter.fire({ type: 'message', messageId, text });
       this.emitter.fire({ type: 'done', reason: this.aborted ? 'aborted' : 'completed', text });
     } finally {
@@ -95,6 +99,29 @@ class EchoSession implements AgentSession {
     this.aborted = true;
     this.emitter.dispose();
   }
+}
+
+/** A fake `context` event (chat header meter in test mode): fixed overhead plus ~1 token per 4 characters. */
+export function echoContext(chars: number): AgentEvent {
+  const fixed = [
+    { id: 'system_prompt', name: 'System prompt', tokens: 3_100 },
+    { id: 'system_tools', name: 'System tools', tokens: 12_400 },
+  ];
+  const limit = 200_000;
+  const buffer = 33_000;
+  const messages = Math.ceil(chars / 4);
+  const used = fixed.reduce((n, c) => n + c.tokens, messages);
+  return {
+    type: 'context',
+    usedTokens: used,
+    limitTokens: limit,
+    categories: [
+      ...fixed,
+      { id: 'messages', name: 'Messages', tokens: messages },
+      { id: 'free_space', name: 'Free space', tokens: Math.max(0, limit - used - buffer) },
+      { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: buffer },
+    ],
+  };
 }
 
 function sleep(ms: number): Promise<void> {

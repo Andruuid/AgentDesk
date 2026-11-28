@@ -60,7 +60,7 @@ import type {
   StartSessionOptions,
 } from '../types';
 import { mapEffort } from '../effort';
-import { AUTO_MODEL, CopilotEventMapper } from './eventMapper';
+import { AUTO_MODEL, CopilotEventMapper, contextFromAttribution } from './eventMapper';
 import { decidePermission, toolKind, type SdkPermissionRequest } from './permissionPolicy';
 
 type Sdk = typeof SdkModule;
@@ -333,7 +333,23 @@ class CopilotSdkSession implements AgentSession {
   /** Every SDK event of this session (registered through `events.onEvent` at creation). */
   onSdkEvent(e: SessionEvent): void {
     if (this.disposed) return;
-    this.fireAll(this.mapper.map(e));
+    const events = this.mapper.map(e);
+    this.fireAll(events);
+    if (events.some((x) => x.type === 'done' || x.type === 'error')) void this.reportContext();
+  }
+
+  /**
+   * Chat header meter: after each turn, the experimental per-category
+   * breakdown. On failure the `session.usage_info` numbers stay.
+   */
+  private async reportContext(): Promise<void> {
+    try {
+      const r = await this.sdk.rpc.metadata.getContextAttribution();
+      const e = contextFromAttribution(r.contextAttribution);
+      if (e && !this.disposed) this.emitter.fire(e);
+    } catch {
+      // Experimental RPC: an older runtime may not have it.
+    }
   }
 
   get status(): SessionStatus {

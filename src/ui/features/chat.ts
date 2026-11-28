@@ -74,6 +74,7 @@ import type { AgentProvider, AgentSession, ModelInfo, ProviderId } from '../../p
 import { ChatController } from '../chat/chatController';
 import { ChatHeaderModule } from '../chat/chatHeaderInfo';
 import { WorkspaceInfoModule } from '../chat/workspaceInfo';
+import { ContextUsageModule } from '../chat/contextUsage';
 import { chooseModel, ModelChoiceModule, startPreference, toggleFavoriteList } from '../chat/modelChoice';
 import { EffortChoiceModule, effortLevel, parseEffort } from '../chat/effortChoice';
 import { PROVIDER_NAMES, ProviderChoiceModule, providerChoices } from '../chat/providerChoice';
@@ -533,6 +534,18 @@ function openPanel(
   }
   controller.register(new ChatHeaderModule(ctx.catalog, () => doc.meta.workItem, controller));
   if (o.cwd) controller.register(new WorkspaceInfoModule({ cwd: o.cwd, git: runGit, view: controller }));
+  // Context meter: read-only panels show the saved figures; live ones save new ones (front-matter `context`).
+  let saveContext: (() => void) | undefined;
+  controller.register(
+    new ContextUsageModule({
+      initial: doc.meta.context,
+      view: controller,
+      record: (c) => {
+        doc.meta.context = c;
+      },
+      save: () => saveContext?.(),
+    }),
+  );
   const snapshots = snapshotStoreFor(ctx.extension, ctx.log);
   const filesTouched = new FilesTouchedModule({
     doc,
@@ -585,6 +598,7 @@ function openPanel(
       provider,
     );
     controller.register(persistence);
+    saveContext = () => persistence.saveAfterTurn();
     const wrapUp = new WrapUpModule({
       doc,
       provider,

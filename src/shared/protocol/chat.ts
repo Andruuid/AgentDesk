@@ -277,6 +277,14 @@ export const providerChoiceSchema = z.strictObject({
 });
 export type ProviderChoiceView = z.infer<typeof providerChoiceSchema>;
 
+/** One row of the context-window breakdown (header meter popover). */
+export const contextCategorySchema = z.strictObject({
+  id: z.string().max(MAX_ID),
+  name: z.string().max(200),
+  tokens: z.number().nonnegative(),
+});
+export type ContextCategoryView = z.infer<typeof contextCategorySchema>;
+
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('init'),
@@ -359,6 +367,16 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     cwd: z.string().max(4096),
     branch: z.string().max(MAX_ID).optional(),
     detached: z.boolean().optional(),
+  }),
+  /**
+   * How full the model's context window is (header meter). `categories` as
+   * the provider reports them, in its order; absent = total only.
+   */
+  z.strictObject({
+    type: z.literal('context'),
+    usedTokens: z.number().nonnegative(),
+    limitTokens: z.number().positive(),
+    categories: z.array(contextCategorySchema).max(50).optional(),
   }),
   /** S-26: text put into the empty message box (Continue from a handoff); never sent by itself. */
   z.strictObject({ type: z.literal('draft'), text: z.string().max(MAX_PROMPT) }),

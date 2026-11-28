@@ -25,6 +25,8 @@
 //   once known, resumed on reopen; unknown keys are kept)
 //   (optional: effort — the reasoning effort picked in the chat header,
 //   low | medium | high | xhigh | max; absent = the provider's default)
+//   (optional: context — `{ used, limit }`, the last context-window figures
+//   in tokens, so a reopened session's header meter shows at once)
 //
 // S-37 `billing`: who pays for the session (`copilot` = the Copilot plan,
 // `anthropic` = the user's Anthropic account through Claude Code). Written
@@ -171,6 +173,8 @@ export interface SessionMeta {
   billing?: string;
   /** Reasoning effort picked in the chat header (`low` … `max`); absent = provider default. */
   effort?: string;
+  /** Last context-window figures in tokens (chat header meter); absent = none known. */
+  context?: { used: number; limit: number };
   /** S-42: `external` for a stub of a session in another agent; absent = `chat` (see `sessionKind`). */
   kind?: string;
   /** S-42: which external agent holds the transcript (`vscode-claude`). */
@@ -225,6 +229,7 @@ const KNOWN_KEYS = [
   'providerSessionId',
   'billing',
   'effort',
+  'context',
   'kind',
   'externalAgent',
   'externalNote',
@@ -247,6 +252,7 @@ const metaSchema = z
     providerSessionId: optionalText,
     billing: optionalText,
     effort: optionalText,
+    context: z.object({ used: z.number().nonnegative(), limit: z.number().positive() }).optional().catch(undefined),
     kind: optionalText,
     externalAgent: optionalText,
     externalNote: optionalText,
@@ -368,6 +374,7 @@ export function parseSessionHead(textIn: string): ParsedSessionHead {
   if (d.providerSessionId) meta.providerSessionId = d.providerSessionId;
   if (d.billing) meta.billing = d.billing;
   if (d.effort?.trim()) meta.effort = d.effort.trim();
+  if (d.context) meta.context = { used: d.context.used, limit: d.context.limit };
   if (d.kind?.trim()) meta.kind = d.kind.trim();
   if (d.externalAgent) meta.externalAgent = d.externalAgent;
   if (d.externalNote) meta.externalNote = d.externalNote;
@@ -392,6 +399,7 @@ function serializeMeta(meta: SessionMeta): string {
   if (meta.providerSessionId) fm.providerSessionId = meta.providerSessionId;
   if (meta.billing) fm.billing = meta.billing;
   if (meta.effort) fm.effort = meta.effort;
+  if (meta.context) fm.context = { used: meta.context.used, limit: meta.context.limit };
   if (meta.kind) fm.kind = meta.kind;
   if (meta.externalAgent) fm.externalAgent = meta.externalAgent;
   if (meta.externalNote) fm.externalNote = meta.externalNote;
