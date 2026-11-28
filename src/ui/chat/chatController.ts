@@ -6,8 +6,9 @@
 // Conflict rule: concerns live in their own modules under src/ui/chat/ and
 // register here with `register(module)`: persistence (sessionPersistence.ts,
 // S-19), header (chatHeaderInfo.ts, S-20), model choice (modelChoice.ts,
-// S-20), status (S-21), permissions (permissions.ts, S-22); later files touched
-// (S-23), mentions (S-25), handoff (S-26), provider event mapping (S-35+).
+// S-20), status (S-21), permissions (permissions.ts, S-22), files touched
+// (filesTouched.ts, S-23); later mentions (S-25), handoff (S-26), provider
+// event mapping (S-35+).
 
 import type * as vscode from 'vscode';
 import { StreamBatcher } from '../../core/chat/streamBatcher';

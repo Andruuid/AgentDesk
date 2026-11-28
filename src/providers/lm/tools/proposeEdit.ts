@@ -10,6 +10,12 @@
 // the model is told to propose again. After the write a `fileEdit`
 // (`phase: 'applied'`, absolute path, before/after, unified diff) is
 // emitted for the transcript and files touched (S-23).
+//
+// Unsaved changes (S-23 fix): when the file is open with unsaved changes,
+// the edit is applied to the open editor (on top of those changes, which
+// the diff already includes) but not saved, so the user's unsaved work is
+// never written to disk behind their back. The tool result says so; the
+// next read sees the editor text. A file without unsaved changes is saved.
 
 import { promises as fs } from 'node:fs';
 import { z } from 'zod';
@@ -26,11 +32,19 @@ export interface ProposedEdit {
   after: string;
 }
 
+export interface ApplyResult {
+  /** False: applied in an editor that had unsaved changes, left unsaved. */
+  saved: boolean;
+}
+
 export interface EditApplier {
   /** The text of an open editor for `path` (unsaved changes included), or undefined to read the disk. */
   read?(path: string): Promise<string | undefined>;
-  /** Applies (and saves) the edit; throws when it could not be applied. */
-  apply(edit: ProposedEdit): Promise<void>;
+  /**
+   * Applies the edit and saves it, unless the file's editor had unsaved
+   * changes before (then `saved: false`). Throws when it could not be applied.
+   */
+  apply(edit: ProposedEdit): Promise<ApplyResult>;
 }
 
 const MAX_CONTENT = 2 * 1024 * 1024;
@@ -46,6 +60,9 @@ const input = z
     message: 'give either content (the whole new file) or search + replace',
   })
   .refine((v) => v.search === undefined || v.replace !== undefined, { message: 'search needs replace' });
+
+export const NOT_SAVED_NOTE =
+  ' in the open editor, not saved: the file had unsaved changes, so the user saves it. Reads return the editor text.';
 
 export const DENIED_OUTPUT = 'denied: the user rejected this edit; nothing was changed.';
 
@@ -120,7 +137,7 @@ export function proposeEditTool(policy: PathPolicy, applier: EditApplier): LoopT
           output: `error: ${d.relative} changed while waiting for approval; read it and propose again.`,
         };
       }
-      await applier.apply({ path: d.path, op, ...(before !== undefined ? { before } : {}), after });
+      const { saved } = await applier.apply({ path: d.path, op, ...(before !== undefined ? { before } : {}), after });
       ctx.emit({
         type: 'fileEdit',
         callId: ctx.callId,
@@ -132,7 +149,8 @@ export function proposeEditTool(policy: PathPolicy, applier: EditApplier): LoopT
         diff,
       });
       const verb = op === 'create' ? 'created' : 'edited';
-      return { ok: true, output: `applied: ${verb} ${d.relative} (+${stat.added} −${stat.removed} lines).` };
+      const applied = `applied: ${verb} ${d.relative} (+${stat.added} −${stat.removed} lines)`;
+      return { ok: true, output: saved ? `${applied}.` : `${applied}${NOT_SAVED_NOTE}` };
     },
   };
 }

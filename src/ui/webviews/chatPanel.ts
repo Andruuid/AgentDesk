@@ -16,7 +16,7 @@ export const NO_EDITOR_NOTICE = 'No editor is open. Open a file, place the curso
 /** Messages the panel does not handle itself; they go to the chat controller. */
 export type SessionMessage = Extract<
   WebviewToHost,
-  { type: 'ready' | 'send' | 'abort' | 'setModel' | 'setDefaultModel' | 'permission' }
+  { type: 'ready' | 'send' | 'abort' | 'setModel' | 'setDefaultModel' | 'permission' | 'openFileTouched' }
 >;
 
 export interface ChatPanelOptions {
@@ -29,7 +29,7 @@ export interface ChatPanelOptions {
 export class ChatPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly messages = new vscode.EventEmitter<SessionMessage>();
-  /** ready / send / abort / setModel / setDefaultModel / permission from the webview, already validated. */
+  /** ready / send / abort / setModel / setDefaultModel / permission / openFileTouched from the webview, already validated. */
   readonly onMessage = this.messages.event;
   private disposed = false;
 

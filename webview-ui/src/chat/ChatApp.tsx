@@ -3,6 +3,7 @@ import { type WebviewToHost, parseHostMessage } from '../../../src/shared/protoc
 import { ChatHeader } from './ChatHeader';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
+import { FilesTouched } from './FilesTouched';
 import { Markdown } from './Markdown';
 import { PermissionPrompt } from './PermissionPrompt';
 import { ToolCall } from './ToolCall';
@@ -70,6 +71,7 @@ export function ChatApp({ post }: ChatAppProps) {
           ))}
           <div ref={endRef} />
         </main>
+        <FilesTouched files={state.filesTouched} onOpen={(file) => post({ type: 'openFileTouched', file })} />
         <form className="chat-input" onSubmit={send}>
           <textarea
             value={draft}

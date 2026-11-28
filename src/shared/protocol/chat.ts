@@ -43,6 +43,8 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(MAX_ID),
     decision: permissionDecision,
   }),
+  /** Files-touched chip clicked (S-23): `file` is the chip's `id`; the host opens its diff. */
+  z.strictObject({ type: z.literal('openFileTouched'), file: z.string().min(1).max(4096) }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -176,6 +178,16 @@ export const chatHeaderSchema = z.strictObject({
 });
 export type ChatHeaderInfo = z.infer<typeof chatHeaderSchema>;
 
+/** One files-touched chip (S-23). */
+export const touchedFileSchema = z.strictObject({
+  /** Sent back in `openFileTouched`: the front-matter form (relative to cwd, else absolute). */
+  id: z.string(),
+  label: z.string(),
+  /** The session created the file: its diff is against empty. */
+  created: z.boolean().optional(),
+});
+export type TouchedFileView = z.infer<typeof touchedFileSchema>;
+
 export const modelOptionSchema = z.strictObject({ id: z.string(), label: z.string() });
 export type ModelOption = z.infer<typeof modelOptionSchema>;
 
@@ -211,6 +223,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     projectDefault: z.string().optional(),
     canSetDefault: z.boolean(),
   }),
+  /** Files touched by the session so far, first-touched order (S-23); re-sent whole on every change. */
+  z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 
