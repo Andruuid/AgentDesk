@@ -20,6 +20,7 @@ const view: ItemView = {
   notes: '# Plan\n\nSupport <b>codes</b>.\n\n```ts\nconst a = 1;\n```\n',
   branch: 'feature/shop-482',
   contextFiles: [{ name: 'spec.pdf', size: 2048 }],
+  pins: [],
   sessions: [
     {
       file: 'C:\\v\\s\\a.md',
@@ -96,6 +97,36 @@ describe('ItemApp', () => {
       { type: 'editNotes' },
       { type: 'copyCode', code: 'const a = 1;' },
       { type: 'insertCode', code: 'const a = 1;' },
+    ]);
+  });
+
+  it('adds files, pins and unpins context files and shows missing pins (S-13)', () => {
+    send({
+      type: 'view',
+      view: {
+        ...view,
+        contextFiles: [
+          { name: 'spec.pdf', size: 2048, pinned: false },
+          { name: 'ticket.md', size: 10, pinned: true },
+        ],
+        pins: [
+          { pin: 'vault:context/ticket.md', label: 'context/ticket.md', missing: false },
+          { pin: 'repo:shop-api/docs/gone.md', label: 'shop-api/docs/gone.md', missing: true },
+        ],
+      },
+    });
+    expect(container.querySelectorAll('.pin-missing')).toHaveLength(1);
+    expect(container.querySelector('.pin-missing')?.textContent).toContain('missing');
+    act(() => button('Add Files…').click());
+    const toggles = [...container.querySelectorAll<HTMLButtonElement>('button.pin-toggle')];
+    act(() => toggles[0]!.click()); // spec.pdf: Pin
+    act(() => toggles[1]!.click()); // ticket.md: Unpin
+    act(() => toggles[3]!.click()); // missing repo pin: Unpin
+    expect(posted.slice(1)).toEqual([
+      { type: 'addFiles' },
+      { type: 'pinContextFile', name: 'spec.pdf' },
+      { type: 'unpin', pin: 'vault:context/ticket.md' },
+      { type: 'unpin', pin: 'repo:shop-api/docs/gone.md' },
     ]);
   });
 

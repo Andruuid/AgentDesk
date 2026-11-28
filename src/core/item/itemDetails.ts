@@ -10,11 +10,14 @@
 //   protocol's ItemView. Called on every catalog / live-status change
 //   without touching the disk.
 //
+// S-13 adds pins: `buildItemView` flags context files that are pinned and
+// lists `pinned[]` with the missing ones the caller found (`missingPins`).
 // S-26 extends this (handoff sections, files touched across sessions).
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ItemContextFile, ItemSession, ItemView } from '../../shared/protocol/item';
+import { contextPin, pinKey, pinLabel } from '../context/pins';
 import { paletteHex, type ColorTheme } from '../model/projectColors';
 import type { LiveStatus } from '../session/liveStatus';
 import { isAtomicTempFile } from '../vault/atomicWrite';
@@ -94,6 +97,8 @@ export interface ItemViewInput {
   readonly statusOf?: (sessionId: string) => LiveStatus | undefined;
   readonly files: ItemFiles;
   readonly theme: ColorTheme;
+  /** Pins that do not resolve to a file (core/context/pins.ts `missingPins`), S-13. */
+  readonly missingPins?: ReadonlySet<string>;
 }
 
 /** The panel's view of one item. Pure. */
@@ -101,6 +106,8 @@ export function buildItemView(input: ItemViewInput): ItemView {
   const { item, project, theme, files } = input;
   const fm = item.item;
   const statusOf = input.statusOf ?? (() => undefined);
+  const pinned = fm?.pinned ?? [];
+  const pinKeys = new Set(pinned.map((p) => pinKey(p)));
   const sessions: ItemSession[] = input.sessions
     .filter((s) => !s.archived)
     .map((s) => ({
@@ -128,7 +135,8 @@ export function buildItemView(input: ItemViewInput): ItemView {
     notes: files.notes,
     ...optional('branch', fm?.branch?.trim() || undefined),
     ...optional('worktree', fm?.worktree?.trim() || undefined),
-    contextFiles: [...files.contextFiles],
+    contextFiles: files.contextFiles.map((f) => ({ ...f, pinned: pinKeys.has(pinKey(contextPin(f.name))) })),
+    pins: pinned.map((pin) => ({ pin, label: pinLabel(pin), missing: input.missingPins?.has(pin) ?? false })),
     sessions,
     ...optional('handoff', files.handoff),
   };

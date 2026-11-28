@@ -146,6 +146,18 @@
         "title": "Mark as Done",
         "category": "AgentDesk",
         "icon": "$(pass)"
+      },
+      {
+        "command": "agentdesk.addContextFiles",
+        "title": "Add Context Files…",
+        "category": "AgentDesk",
+        "icon": "$(file-add)"
+      },
+      {
+        "command": "agentdesk.pinToWorkItem",
+        "title": "Pin to Work Item",
+        "category": "AgentDesk",
+        "icon": "$(pin)"
       }
     ],
     "menus": {
@@ -246,6 +258,18 @@
           "command": "agentdesk.markSessionDone",
           "when": "view == agentdesk.tree && viewItem == session",
           "group": "2_edit@2"
+        },
+        {
+          "command": "agentdesk.addContextFiles",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "3_context@0"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "agentdesk.pinToWorkItem",
+          "when": "resourceScheme == file && !explorerResourceIsFolder",
+          "group": "7_agentdesk@0"
         }
       ],
       "editor/title": [

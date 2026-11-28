@@ -11,11 +11,14 @@
 // The catalog alone is not enough: a body-only edit of `item.md` leaves the
 // front-matter, and so the catalog, unchanged; context/ is not cataloged.
 //
-// Later slices append here: S-13 context-file actions and pins, S-14 drop,
+// S-13: "Add Files…", pin / unpin (through ItemContextActions) and missing
+// pins (checked with the file re-read, so on item.md / context/ changes).
+// Later slices append here: S-14 drop,
 // S-26 handoff / Continue / files touched.
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { missingPins } from '../../core/context/pins';
 import { affectsItemFiles, buildItemView, readItemFiles, type ItemFiles } from '../../core/item/itemDetails';
 import type { LiveStatusSource } from '../../core/session/liveStatus';
 import type { CatalogReader } from '../../core/vault/catalog';
@@ -23,6 +26,7 @@ import { itemLabel } from '../../core/vault/itemRepo';
 import { pathKey } from '../../core/vault/sessionRepo';
 import { type ItemHostToWebview, type ItemWebviewToHost, parseItemWebviewMessage } from '../../shared/protocol/item';
 import { insertAtCursor, type LastEditorTracker } from '../chat/insertAtCursor';
+import type { ItemContextActions } from '../features/contextFiles';
 import { OPEN_SESSION_COMMAND } from '../tree/nodes/sessionNode';
 import { themeKind } from './boardPanel';
 import { buildWebviewHtml } from './webviewHtml';
@@ -37,11 +41,14 @@ export interface ItemPanelOptions {
   catalog: CatalogReader;
   liveStatus: LiveStatusSource;
   editors: LastEditorTracker;
+  /** "Add Files…", pin and unpin (S-13, features/contextFiles.ts). */
+  actions: ItemContextActions;
 }
 
 export class ItemPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private files: ItemFiles | undefined;
+  private missing: ReadonlySet<string> = new Set();
   private ready = false;
   private disposed = false;
   private gone = false;
@@ -152,9 +159,16 @@ export class ItemPanel implements vscode.Disposable {
     this.gone = false;
     if (!this.files || this.rereadFiles) {
       this.rereadFiles = false;
-      this.reading = readItemFiles(item).then((f) => {
+      const pinned = item.item?.pinned ?? [];
+      const base = {
+        itemDir: item.dir,
+        repos: catalog.project(item.projectSlug)?.project?.repos ?? [],
+        worktree: item.item?.worktree,
+      };
+      this.reading = Promise.all([readItemFiles(item), missingPins(pinned, base)]).then(([f, missing]) => {
         for (const w of f.warnings) this.o.log.warn(`Item panel: ${w}`);
         this.files = f;
+        this.missing = missing;
       });
       try {
         await this.reading;
@@ -170,6 +184,7 @@ export class ItemPanel implements vscode.Disposable {
       sessions: catalog.sessionsOfItem(item.id),
       statusOf: (id) => liveStatus.statusOf(id),
       files: this.files!,
+      missingPins: this.missing,
       theme: themeKind(vscode.window.activeColorTheme.kind),
     });
     this.panel.title = titleOf(catalog, this.itemId);
@@ -203,6 +218,20 @@ export class ItemPanel implements vscode.Disposable {
       }
       case 'editNotes':
         void this.editNotes();
+        return;
+      case 'addFiles':
+        void this.o.actions.addFiles(this.itemId);
+        return;
+      case 'pinContextFile':
+        // Only files listed in context/: the name comes from the webview.
+        if (!this.files?.contextFiles.some((f) => f.name === msg.name)) {
+          this.o.log.warn(`Item panel: ${msg.name} is not a context file of ${this.itemId}, not pinned`);
+          return;
+        }
+        void this.o.actions.pinContextFile(this.itemId, msg.name);
+        return;
+      case 'unpin':
+        void this.o.actions.unpin(this.itemId, msg.pin);
         return;
       case 'copyCode':
         void vscode.env.clipboard.writeText(msg.code);

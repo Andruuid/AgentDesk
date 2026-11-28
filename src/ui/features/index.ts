@@ -18,6 +18,7 @@ import { type AgentDeskNode, AgentDeskTree } from '../tree/agentDeskTree';
 import { StatusBus } from '../../core/session/statusBus';
 import { boardFeature } from './board';
 import { chatFeature } from './chat';
+import { contextFilesFeature } from './contextFiles';
 import { inboxFeature } from './inbox';
 import { itemPanelFeature } from './itemPanel';
 import { itemsFeature } from './items';
@@ -109,6 +110,7 @@ const FEATURES: readonly Feature[] = [
   sessionStatusFeature,
   notificationsFeature,
   itemPanelFeature,
+  contextFilesFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

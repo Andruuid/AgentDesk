@@ -307,6 +307,40 @@ export function setItemPhase(file: string, phase: string, deps: VaultWriteDeps, 
   return updateItem(file, { phase: p, phaseChangedAt: now.toISOString() }, deps, now);
 }
 
+/**
+ * Adds `pin` to the end of `pinned[]` (`on`) or removes it (S-13; pin format
+ * in core/context/pins.ts). Reads the current list from the file, so a pin
+ * written meanwhile by another window is kept. Pins are compared with
+ * `same` (case/separator-insensitive on Windows). Returns false when nothing
+ * changed. Refuses an `item.md` with invalid front-matter.
+ */
+export async function setItemPin(
+  file: string,
+  pin: string,
+  on: boolean,
+  same: (a: string, b: string) => boolean,
+  deps: VaultWriteDeps,
+  now: Date = new Date(),
+): Promise<boolean> {
+  deps.writeLock.assertWritable();
+  let current: string;
+  try {
+    current = await fs.readFile(file, 'utf8');
+  } catch (err) {
+    if (isNotFound(err)) throw new VaultWriteError(`The work item file ${file} no longer exists.`);
+    throw err;
+  }
+  const parsed = parseItemFile(current);
+  if (!parsed.item) throw new VaultWriteError(`item.md has ${parsed.warning}; fix it before pinning files.`);
+  const pins = parsed.item.pinned;
+  const has = pins.some((p) => same(p, pin));
+  if (has === on) return false;
+  const next = on ? [...pins, pin] : pins.filter((p) => !same(p, pin));
+  deps.writeLock.assertWritable();
+  await atomicWrite(file, patchItemText(current, { pinned: next, updated: now.toISOString() }), deps.atomic);
+  return true;
+}
+
 function invalid(base: Pick<ItemEntry, 'id' | 'projectSlug' | 'folder' | 'dir' | 'file'>, warning: string): ItemEntry {
   return { ...base, key: undefined, title: base.folder, phase: undefined, archived: false, item: undefined, warning };
 }

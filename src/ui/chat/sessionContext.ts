@@ -9,11 +9,13 @@
 // - Inbox session: cwd = the first workspace folder or home, no context.
 //
 // Reads `item.md` and lists `context/` once per session start / resume,
-// never on render. S-13 (pinned files) and S-26 (`handoff.md`) add their
-// sections through `extraSections`.
+// never on render. Pinned files (S-13, core/context/pins.ts) are read here
+// too and come right after the item's own sections; S-26 (`handoff.md`)
+// adds its sections through `extraSections`.
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { pinnedContextSections } from '../../core/context/pins';
 import { buildSystemContext, type ContextSection } from '../../core/context/systemContext';
 import { isAtomicTempFile } from '../../core/vault/atomicWrite';
 import { splitFrontMatter } from '../../core/vault/frontMatter';
@@ -65,7 +67,16 @@ export async function itemPlace(
     if (!(await isDirectory(cwd))) notices.push(`The repository folder ${cwd} does not exist.`);
   }
   const contextDir = path.join(item.dir, CONTEXT_DIR);
-  const [notes, contextFiles] = await Promise.all([readNotes(item.file), listContextFiles(contextDir)]);
+  const [notes, contextFiles, pinned] = await Promise.all([
+    readNotes(item.file),
+    listContextFiles(contextDir),
+    // S-13: pinned files' contents, after the item's own sections.
+    pinnedContextSections(item.item?.pinned ?? [], {
+      itemDir: item.dir,
+      repos: project?.project?.repos ?? [],
+      worktree,
+    }),
+  ]);
   const systemContext = buildSystemContext(
     {
       projectName: project?.name,
@@ -76,7 +87,7 @@ export async function itemPlace(
       contextFiles,
       contextDir: contextFiles.length ? contextDir : undefined,
     },
-    opts.extraSections,
+    [...pinned, ...(opts.extraSections ?? [])],
   );
   return { ok: true, place: { cwd, extraReadDirs: [contextDir], systemContext, notices } };
 }
