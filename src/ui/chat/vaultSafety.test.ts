@@ -1,0 +1,152 @@
+import { execFileSync } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PermissionBroker } from '../../core/agent/permissionBroker';
+import { runGit } from '../../core/git/gitExec';
+import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
+import type { AgentEvent } from '../../providers/types';
+import type { HostToWebview } from '../../shared/protocol/chat';
+import { VaultSafetyModule } from './vaultSafety';
+
+const ticket = Array.from(
+  { length: 20 },
+  (_, i) => `Ticket line ${i + 1}: keep the basket after the session expired.`,
+).join('\n');
+
+let tmp: string;
+let repo: string;
+let vault: string;
+let ctxDir: string;
+
+beforeEach(async () => {
+  tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentdesk-vsafe-')));
+  repo = path.join(tmp, 'repo');
+  vault = path.join(tmp, 'vault');
+  ctxDir = path.join(vault, 'projects', 'p', 'items', 'i', 'context');
+  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.mkdir(ctxDir, { recursive: true });
+  await fs.writeFile(path.join(ctxDir, 'ticket.md'), ticket.replace(/\n/g, '\r\n'));
+  await fs.writeFile(path.join(repo, 'readme.md'), 'hello\n');
+  execFileSync('git', ['init', '-q', repo], { windowsHide: true });
+  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'add', '.'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', 'commit', '-q', '-m', 'i'], {
+    cwd: repo,
+  });
+});
+
+afterEach(async () => {
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+function setup(cwd: string | undefined = repo) {
+  const events: AgentEvent[] = [];
+  const broker = new PermissionBroker({ emit: (e) => events.push(e), idPrefix: 's1' });
+  const posts: HostToWebview[] = [];
+  const recorded: { file: string; created: boolean; source: string; before: unknown }[] = [];
+  const trashed: string[] = [];
+  const m = new VaultSafetyModule({
+    session: { permissions: broker },
+    cwd,
+    vaultRoot: () => vault,
+    contextDirs: () => [ctxDir],
+    fingerprints: new VaultFingerprints(),
+    filesTouched: { record: (file, created, before, source) => void recorded.push({ file, created, source, before }) },
+    view: { post: (msg) => posts.push(msg) },
+    git: runGit,
+    trash: async (file) => {
+      trashed.push(file);
+      await fs.rm(file);
+    },
+    log: { error: () => undefined },
+  });
+  return { m, broker, events, posts, recorded, trashed };
+}
+
+describe('VaultSafetyModule', () => {
+  it('flags writes into the vault and vault content in permission prompts, also with "Always" (AC1, AC2, AC4)', async () => {
+    const { broker, events } = setup();
+    const first = broker.request({
+      kind: 'edit',
+      tool: 'propose_edit',
+      title: 'Edit a',
+      path: path.join(repo, 'a.ts'),
+      content: 'x',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    broker.respond(broker.pendingIds[0]!, 'allowAlways');
+    await first;
+    const intoVault = broker.request({
+      kind: 'edit',
+      tool: 'propose_edit',
+      title: 'Edit',
+      path: path.join(vault, 'x.md'),
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'writes into the vault', canAlwaysAllow: false });
+    broker.respond(broker.pendingIds[0]!, 'deny');
+    await intoVault;
+    const copy = broker.request({
+      kind: 'edit',
+      tool: 'propose_edit',
+      title: 'Create docs/ticket.md',
+      path: path.join(repo, 'docs', 'ticket.md'),
+      content: ticket,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'copies vault file ticket.md' });
+    broker.respond(broker.pendingIds[0]!, 'allow');
+    expect(await copy).toBe('allow');
+  });
+
+  it('finds a vault file copied during the turn, adds it to files touched and offers Delete / Keep (AC5)', async () => {
+    const { m, posts, recorded, trashed } = setup();
+    await m.beforeSend();
+    // A shell `cp` during the turn, plus an edit the agent reported itself.
+    await fs.writeFile(path.join(repo, 'docs', 'ticket.md'), ticket);
+    await fs.writeFile(path.join(repo, 'readme.md'), 'hello again\n');
+    await fs.writeFile(path.join(repo, 'reported.ts'), 'x');
+    m.onEvent({ type: 'fileEdit', path: path.join(repo, 'reported.ts'), op: 'create', phase: 'applied' });
+    m.onEvent({ type: 'done', reason: 'completed' });
+    await m.checked;
+    const byName = recorded.map((r) => `${path.basename(r.file)} ${r.created} ${r.source}`).sort();
+    expect(byName).toEqual(['readme.md false git', 'ticket.md true git']);
+    expect(recorded.find((r) => r.file.endsWith('readme.md'))!.before).toEqual({ text: 'hello\n' });
+    const notices = posts.filter((p) => p.type === 'vaultCopy');
+    expect(notices).toHaveLength(1);
+    const n = notices[0]!.type === 'vaultCopy' ? notices[0]!.notice : undefined;
+    expect(n).toMatchObject({
+      path: path.join('docs', 'ticket.md'),
+      reason: 'copies vault file ticket.md',
+      state: 'pending',
+    });
+    m.onWebviewMessage({ type: 'vaultCopyAction', id: n!.id, action: 'delete' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(trashed).toHaveLength(1);
+    expect(posts.at(-1)).toMatchObject({ type: 'vaultCopy', notice: { id: n!.id, state: 'deleted' } });
+    // Reload re-posts the notice.
+    posts.length = 0;
+    m.onReady();
+    expect(posts).toHaveLength(1);
+  });
+
+  it('reports already-modified files only when they change again, and skips a cwd without a repo (AC6)', async () => {
+    await fs.writeFile(path.join(repo, 'docs', 'ticket.md'), ticket);
+    const { m, posts, recorded } = setup();
+    await m.beforeSend();
+    m.onEvent({ type: 'done', reason: 'completed' });
+    await m.checked;
+    expect(recorded).toEqual([]);
+    expect(posts).toEqual([]);
+
+    const plain = path.join(tmp, 'plain');
+    await fs.mkdir(plain);
+    if ((await runGit(['rev-parse', '--show-toplevel'], plain)).code === 0) return;
+    const s2 = setup(plain);
+    expect(await s2.m.beforeSend()).toBeUndefined();
+    await fs.writeFile(path.join(plain, 'ticket.md'), ticket);
+    s2.m.onEvent({ type: 'done', reason: 'completed' });
+    await s2.m.checked;
+    expect(s2.recorded).toEqual([]);
+  });
+});

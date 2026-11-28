@@ -3,6 +3,8 @@
 // and vscode.lm all map onto it. No vscode import: providers that wrap vscode
 // APIs (S-18) adapt to these plain types.
 
+import type { PermissionFlagger } from '../core/agent/permissionBroker';
+
 export type ProviderId = 'copilot' | 'claude-code' | 'echo';
 
 export type ToolKind = 'read' | 'edit' | 'shell' | 'search' | 'web' | 'mcp' | 'other';
@@ -98,6 +100,12 @@ export interface AgentSession {
    * event, so the transcript records it.
    */
   setModel?(model: string): void;
+  /**
+   * Optional (S-24): the session's permission broker, so the chat can add
+   * flaggers (vault-leak check). Providers that ask through a
+   * PermissionBroker expose it here.
+   */
+  readonly permissions?: { addFlagger(flagger: PermissionFlagger): Disposable };
 }
 
 /** One model a provider offers (S-20 model picker). */

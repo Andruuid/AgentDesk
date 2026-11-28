@@ -6,6 +6,8 @@
 // completes; permission prompts are entries (`perm:<requestId>`) that
 // `permissionResolved` answers (a rule approval adds an answered entry).
 // S-23: `filesTouched` replaces the session's files-touched chips.
+// S-24: `vaultCopy` adds a red vault-copy notice (`vault:<id>`) or updates
+// the one with that id in place.
 
 import type {
   ChatHeaderInfo,
@@ -13,6 +15,7 @@ import type {
   ModelOption,
   StreamEvent,
   TouchedFileView,
+  VaultCopyView,
 } from '../../../src/shared/protocol/chat';
 
 type Level = 'info' | 'warning' | 'error';
@@ -47,12 +50,13 @@ export interface PermissionEntry {
 
 export interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'notice' | 'tool' | 'permission';
+  role: 'user' | 'assistant' | 'notice' | 'tool' | 'permission' | 'vaultCopy';
   text: string;
   streaming?: boolean;
   level?: Level;
   tool?: ToolEntry;
   permission?: PermissionEntry;
+  vaultCopy?: VaultCopyView;
 }
 
 export interface ChatState {
@@ -104,7 +108,8 @@ export type ChatAction =
     }
   /** The user picked a model; shown at once, the host confirms with `models`. */
   | { type: 'modelPicked'; model: string }
-  | { type: 'filesTouched'; files: TouchedFileView[] };
+  | { type: 'filesTouched'; files: TouchedFileView[] }
+  | { type: 'vaultCopy'; notice: VaultCopyView };
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -160,6 +165,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
     case 'filesTouched':
       return { ...state, filesTouched: action.files };
+    case 'vaultCopy': {
+      const id = `vault:${action.notice.id}`;
+      const msg: ChatMessage = { id, role: 'vaultCopy', text: '', level: 'error', vaultCopy: action.notice };
+      const at = state.messages.findIndex((m) => m.id === id);
+      if (at < 0) return { ...state, messages: [...state.messages, msg] };
+      const messages = state.messages.slice();
+      messages[at] = msg;
+      return { ...state, messages };
+    }
   }
 }
 

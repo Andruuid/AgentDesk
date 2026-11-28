@@ -17,6 +17,11 @@
 //   (e.g. "writes into the vault"); the request then carries `flag`, gets
 //   `canAlwaysAllow: false`, is never approved by a rule, and an
 //   `allowAlways` answer counts as a one-time `allow` (no rule is added).
+//   S-24: a flagger may answer asynchronously (the vault fingerprints are
+//   built in the background); the request is then emitted once every
+//   flagger answered. All-synchronous flaggers keep `request()` synchronous
+//   up to the emit. A flagger that throws or rejects flags the request
+//   ("could not be checked"), so a failing check never auto-approves.
 // - `cancelPending()` (Stop) and `dispose()` (panel closed) resolve every
 //   pending request as `deny`; after dispose every request is denied at once.
 
@@ -38,8 +43,12 @@ export interface PermissionRequest {
   content?: string;
 }
 
-/** S-24: returns why a request must be approved individually, or undefined. */
-export type PermissionFlagger = (request: Readonly<PermissionRequest>) => string | undefined;
+/** S-24: returns why a request must be approved individually, or undefined. May be async. */
+export type PermissionFlagger = (
+  request: Readonly<PermissionRequest>,
+) => string | undefined | PromiseLike<string | undefined>;
+
+const CHECK_FAILED = 'could not be checked for vault content';
 
 export interface PermissionBrokerOptions {
   emit(e: AgentEvent): void;
@@ -82,6 +91,11 @@ export class PermissionBroker implements Disposable {
     if (this.disposed) return Promise.resolve('deny');
     const requestId = `${this.o.idPrefix ?? 'perm'}:p${++this.next}`;
     const flag = this.flagOf(r);
+    if (typeof flag === 'string' || flag === undefined) return this.ask(requestId, r, flag);
+    return flag.then((f) => (this.disposed ? 'deny' : this.ask(requestId, r, f)));
+  }
+
+  private ask(requestId: string, r: PermissionRequest, flag: string | undefined): Promise<PermissionDecision> {
     if (!flag && this.alwaysKinds.has(r.kind)) {
       this.o.emit({
         type: 'permissionResolved',
@@ -137,11 +151,37 @@ export class PermissionBroker implements Disposable {
     this.alwaysKinds.clear();
   }
 
-  private flagOf(r: PermissionRequest): string | undefined {
+  /** The first reason of the flaggers (in order); a promise when one of them is async. */
+  private flagOf(r: PermissionRequest): string | undefined | Promise<string | undefined> {
+    const answers: (string | undefined | PromiseLike<string | undefined>)[] = [];
     for (const f of this.flaggers) {
-      const reason = f(r);
-      if (reason) return reason;
+      let a: string | undefined | PromiseLike<string | undefined>;
+      try {
+        a = f(r);
+      } catch {
+        a = CHECK_FAILED;
+      }
+      if (typeof a === 'string' && a) return answers.some(isThenable) ? first([...answers, a]) : a;
+      answers.push(a);
     }
-    return undefined;
+    return answers.some(isThenable) ? first(answers) : undefined;
   }
+}
+
+function isThenable(a: unknown): a is PromiseLike<unknown> {
+  return !!a && typeof (a as PromiseLike<unknown>).then === 'function';
+}
+
+async function first(
+  answers: readonly (string | undefined | PromiseLike<string | undefined>)[],
+): Promise<string | undefined> {
+  const settled = await Promise.all(
+    answers.map((a) =>
+      Promise.resolve(a).then(
+        (x) => x,
+        () => CHECK_FAILED,
+      ),
+    ),
+  );
+  return settled.find((x) => !!x);
 }

@@ -378,3 +378,31 @@ button.secondary:hover {
   font-size: 0.85em;
   opacity: 0.8;
 }
+
+/* S-24: a flagged prompt stays red until answered. */
+.permission-flagged.permission-pending {
+  border-width: 2px;
+  background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorWidget-background));
+}
+
+/* Vault-copy notice (S-24). */
+.vault-copy {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 2px solid var(--vscode-errorForeground);
+  border-radius: 4px;
+  background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorWidget-background));
+}
+
+.vault-copy-title {
+  color: var(--vscode-errorForeground);
+  font-weight: 600;
+}
+
+.vault-copy-reason,
+.vault-copy-state {
+  color: var(--vscode-descriptionForeground);
+}

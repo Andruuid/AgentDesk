@@ -13,7 +13,12 @@
 
 import type { SessionDocument } from '../../core/session/sessionFile';
 import { TouchedFiles } from '../../core/session/filesTouched';
-import { NEW_FILE, type SnapshotStore } from '../../core/session/snapshotStore';
+import {
+  type BaselineInput,
+  type BaselineSource,
+  NEW_FILE,
+  type SnapshotStore,
+} from '../../core/session/snapshotStore';
 import { pathKey } from '../../core/vault/sessionRepo';
 import type { AgentEvent } from '../../providers/types';
 import type { HostToWebview, TouchedFileView } from '../../shared/protocol/chat';
@@ -51,16 +56,29 @@ export class FilesTouchedModule implements ChatModule {
 
   onEvent(e: AgentEvent): void {
     if (e.type !== 'fileEdit' || e.phase !== 'applied') return;
-    const sessionId = this.d.doc.meta.id;
-    if (e.op === 'create') this.created.add(pathKey(e.path));
     const before = e.op === 'create' ? NEW_FILE : e.before !== undefined ? { text: e.before } : undefined;
-    if (before) {
-      this.recording = this.d.store.recordBaseline(sessionId, e.path, before).catch((err: unknown) => {
-        this.d.log.error(`Session ${sessionId}: the snapshot of ${e.path} was not saved`, err);
-      });
-    }
     // S-36: an edit reported without before-content gets a `git HEAD` baseline.
-    if (this.touched.add(e.path)) {
+    this.record(e.path, e.op === 'create', before, 'edit');
+  }
+
+  /**
+   * Adds `file` (absolute) to the list and records its baseline (first one
+   * wins). S-24: the per-turn git check calls it with `source: 'git'` and a
+   * `git HEAD` baseline (or NEW_FILE) for files written by other means.
+   */
+  record(file: string, created: boolean, before: BaselineInput | undefined, source: BaselineSource): void {
+    const sessionId = this.d.doc.meta.id;
+    if (created) this.created.add(pathKey(file));
+    if (before) {
+      const prev = this.recording;
+      this.recording = Promise.all([
+        prev,
+        this.d.store.recordBaseline(sessionId, file, before, source).catch((err: unknown) => {
+          this.d.log.error(`Session ${sessionId}: the snapshot of ${file} was not saved`, err);
+        }),
+      ]);
+    }
+    if (this.touched.add(file)) {
       this.d.doc.meta.filesTouched = this.touched.stored();
       this.post();
     }

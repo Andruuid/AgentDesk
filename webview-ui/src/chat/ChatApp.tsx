@@ -7,6 +7,7 @@ import { FilesTouched } from './FilesTouched';
 import { Markdown } from './Markdown';
 import { PermissionPrompt } from './PermissionPrompt';
 import { ToolCall } from './ToolCall';
+import { VaultCopyNotice } from './VaultCopyNotice';
 
 export interface ChatAppProps {
   post(message: WebviewToHost): void;
@@ -103,6 +104,7 @@ export function ChatApp({ post }: ChatAppProps) {
 const Message = memo(function Message({ message, readOnly }: { message: ChatMessage; readOnly: boolean }) {
   if (message.tool) return <ToolCall tool={message.tool} />;
   if (message.permission) return <PermissionPrompt permission={message.permission} readOnly={readOnly} />;
+  if (message.vaultCopy) return <VaultCopyNotice notice={message.vaultCopy} readOnly={readOnly} />;
   const cls = [
     'msg',
     `msg-${message.role}`,

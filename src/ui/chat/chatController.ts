@@ -7,7 +7,7 @@
 // register here with `register(module)`: persistence (sessionPersistence.ts,
 // S-19), header (chatHeaderInfo.ts, S-20), model choice (modelChoice.ts,
 // S-20), status (S-21), permissions (permissions.ts, S-22), files touched
-// (filesTouched.ts, S-23); later mentions (S-25), handoff (S-26), provider
+// (filesTouched.ts, S-23), vault safety (vaultSafety.ts, S-24); later mentions (S-25), handoff (S-26), provider
 // event mapping (S-35+).
 
 import type * as vscode from 'vscode';
@@ -20,6 +20,12 @@ import type { ChatPanel, SessionMessage } from '../webviews/chatPanel';
 export interface ChatModule {
   /** The user sent `text`; called before it goes to the session. */
   onUserMessage?(text: string): void;
+  /**
+   * S-24: work that must finish before the turn starts (the per-turn git
+   * snapshot). The message goes to the session once every module's promise
+   * settled, or after BEFORE_SEND_TIMEOUT_MS at the latest.
+   */
+  beforeSend?(): Promise<void> | undefined;
   /** Every session event, in order. */
   onEvent?(e: AgentEvent): void;
   /** The webview (re)loaded and got `init`: post the module's current state (S-20). */
@@ -28,6 +34,9 @@ export interface ChatModule {
   onWebviewMessage?(msg: ModuleMessage): void;
   dispose?(): void;
 }
+
+/** Longest wait for `beforeSend` gates before a message goes to the session. */
+export const BEFORE_SEND_TIMEOUT_MS = 3_000;
 
 /** Webview messages handed to the modules. */
 export type ModuleMessage = Exclude<SessionMessage, { type: 'ready' | 'send' | 'abort' }>;
@@ -127,10 +136,28 @@ export class ChatController {
         const session = this.o.session;
         if (!session) return this.notice('info', 'This session is read-only.');
         for (const m of this.modules) this.safe(() => m.onUserMessage?.(msg.text));
-        session.send(msg.text).catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err);
-          this.o.log.error(`Chat ${this.o.sessionId}: send failed: ${message}`, err);
-          this.dispatch({ type: 'error', code: 'unknown', message, retryable: true });
+        const send = (): void => {
+          if (this.disposed) return;
+          session.send(msg.text).catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.o.log.error(`Chat ${this.o.sessionId}: send failed: ${message}`, err);
+            this.dispatch({ type: 'error', code: 'unknown', message, retryable: true });
+          });
+        };
+        const gates: Promise<unknown>[] = [];
+        for (const m of this.modules) {
+          this.safe(() => {
+            const g = m.beforeSend?.();
+            if (g)
+              gates.push(g.catch((err: unknown) => this.o.log.error(`Chat ${this.o.sessionId}: before send`, err)));
+          });
+        }
+        if (!gates.length) return send();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<void>((r) => (timer = setTimeout(r, BEFORE_SEND_TIMEOUT_MS)));
+        void Promise.race([Promise.all(gates), timeout]).then(() => {
+          clearTimeout(timer);
+          send();
         });
         return;
       }
