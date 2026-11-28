@@ -1,0 +1,92 @@
+import { type FormEvent, type KeyboardEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
+import { type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
+import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
+
+export interface ChatAppProps {
+  post(message: WebviewToHost): void;
+}
+
+export function ChatApp({ post }: ChatAppProps) {
+  const [state, dispatch] = useReducer(chatReducer, initialChatState);
+  const [draft, setDraft] = useState('');
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<unknown>): void => {
+      const parsed = parseHostMessage(event.data);
+      if (!parsed.ok) {
+        console.warn('AgentDesk chat: ignored a malformed message', parsed.error);
+        return;
+      }
+      dispatch(parsed.message);
+    };
+    window.addEventListener('message', onMessage);
+    post({ type: 'ready' });
+    return () => window.removeEventListener('message', onMessage);
+  }, [post]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [state.messages]);
+
+  const send = (e?: FormEvent): void => {
+    e?.preventDefault();
+    const text = draft;
+    if (!text.trim() || state.busy) return;
+    dispatch({ type: 'userSent', text });
+    post({ type: 'send', text });
+    setDraft('');
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) send(e);
+  };
+
+  return (
+    <div className="chat">
+      <header className="chat-header">
+        <span className="chat-title">New session</span>
+        {state.providerLabel && <span className="chat-provider">{state.providerLabel}</span>}
+      </header>
+      <main className="chat-messages" aria-live="polite">
+        {state.messages.length === 0 && <p className="chat-empty">Send a message to start.</p>}
+        {state.messages.map((m) => (
+          <Message key={m.id} message={m} />
+        ))}
+        <div ref={endRef} />
+      </main>
+      <form className="chat-input" onSubmit={send}>
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Message (Enter to send, Shift+Enter for a new line)"
+          rows={3}
+          aria-label="Message"
+        />
+        {state.busy ? (
+          <button type="button" className="secondary" onClick={() => post({ type: 'abort' })}>
+            Stop
+          </button>
+        ) : (
+          <button type="submit" disabled={!draft.trim()}>
+            Send
+          </button>
+        )}
+      </form>
+    </div>
+  );
+}
+
+/** Memoized: while streaming, only the message whose text changed re-renders. */
+const Message = memo(function Message({ message }: { message: ChatMessage }) {
+  const cls = [
+    'msg',
+    `msg-${message.role}`,
+    message.level ? `msg-${message.level}` : '',
+    message.streaming ? 'streaming' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return <div className={cls}>{message.text}</div>;
+});

@@ -11,6 +11,7 @@ import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
 import { AgentDeskTree } from '../tree/agentDeskTree';
+import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { projectsFeature } from './projects';
 import { vaultGuardFeature } from './vaultGuard';
@@ -46,7 +47,7 @@ export interface Feature {
   activate(ctx: FeatureContext): void | Promise<void>;
 }
 
-const FEATURES: readonly Feature[] = [inboxFeature, projectsFeature, vaultGuardFeature];
+const FEATURES: readonly Feature[] = [inboxFeature, projectsFeature, vaultGuardFeature, chatFeature];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
 

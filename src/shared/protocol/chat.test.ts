@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import { isStreamEvent, parseHostMessage, parseWebviewMessage } from './chat';
+
+describe('chat protocol: webview → extension', () => {
+  it('accepts the known messages', () => {
+    expect(parseWebviewMessage({ type: 'ready' })).toEqual({ ok: true, message: { type: 'ready' } });
+    expect(parseWebviewMessage({ type: 'send', text: ' hello ' })).toEqual({
+      ok: true,
+      message: { type: 'send', text: ' hello ' },
+    });
+    expect(parseWebviewMessage({ type: 'abort' }).ok).toBe(true);
+  });
+
+  it.each([
+    ['null', null],
+    ['a string', 'send hello'],
+    ['an unknown type', { type: 'deleteVault' }],
+    ['a missing field', { type: 'send' }],
+    ['a wrong field type', { type: 'send', text: 42 }],
+    ['an empty prompt', { type: 'send', text: '   ' }],
+    ['an extra field', { type: 'send', text: 'hi', path: 'C:\\' }],
+    ['an oversized prompt', { type: 'send', text: 'x'.repeat(200_001) }],
+  ])('rejects %s with a readable error', (_name, raw) => {
+    const r = parseWebviewMessage(raw);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.length).toBeGreaterThan(0);
+  });
+});
+
+describe('chat protocol: extension → webview', () => {
+  it('accepts a stream batch', () => {
+    const r = parseHostMessage({
+      type: 'stream',
+      events: [
+        { type: 'turnStart', turnId: 't1' },
+        { type: 'textDelta', messageId: 'm1', text: 'echo: ' },
+        { type: 'message', messageId: 'm1', text: 'echo: hello' },
+        { type: 'done', reason: 'completed' },
+      ],
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it('rejects an event the webview does not know', () => {
+    const r = parseHostMessage({ type: 'stream', events: [{ type: 'usage', inputTokens: 1 }] });
+    expect(r.ok).toBe(false);
+  });
+
+  it('isStreamEvent picks the events the webview renders', () => {
+    expect(isStreamEvent({ type: 'textDelta', messageId: 'm', text: 'x' })).toBe(true);
+    expect(isStreamEvent({ type: 'status', text: 'thinking' })).toBe(false);
+  });
+});

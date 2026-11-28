@@ -18,5 +18,6 @@ describe('AgentDesk activation', () => {
     const commands = await vscode.commands.getCommands(true);
     assert.ok(commands.includes('agentdesk.newProject'), 'agentdesk.newProject is not registered');
     assert.ok(commands.includes('agentdesk.refreshTree'), 'agentdesk.refreshTree is not registered');
+    assert.ok(commands.includes('agentdesk.newSession'), 'agentdesk.newSession is not registered');
   });
 });
