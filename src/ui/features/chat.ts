@@ -110,7 +110,9 @@ export const chatFeature: Feature = {
       vscode.commands.registerCommand(NEW_SESSION_COMMAND, (node?: AgentDeskNode | NewSessionRequest) =>
         newSession(s, node),
       ),
-      vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string) => openSession(s, arg)),
+      vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string, at?: { turn?: unknown }) =>
+        openSession(s, arg, typeof at?.turn === 'number' && at.turn >= 0 ? Math.floor(at.turn) : undefined),
+      ),
       { dispose: () => [...s.controllers].forEach((c) => c.dispose()) },
       // Stops the Copilot SDK runtime process (best effort; it also exits with the extension host).
       { dispose: () => void Promise.all(s.registry.all().map((p) => p.dispose?.())) },
@@ -223,7 +225,12 @@ async function newSession(s: Services, node?: AgentDeskNode | NewSessionRequest)
   }
 }
 
-async function openSession(s: Services, arg?: SessionNode | string): Promise<ChatController | undefined> {
+/** S-34: `turn` (a search hit's transcript turn) is scrolled into view and highlighted, also in an open panel. */
+async function openSession(
+  s: Services,
+  arg?: SessionNode | string,
+  turn?: number,
+): Promise<ChatController | undefined> {
   const { ctx } = s;
   const file = arg instanceof SessionNode ? arg.entry.file : typeof arg === 'string' ? arg : await pickSessionFile(ctx);
   if (!file) return undefined;
@@ -233,6 +240,9 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
     ctx.openSessions.all().find((o) => o.file !== undefined && pathKey(o.file) === pathKey(file));
   if (open) {
     open.reveal();
+    if (turn !== undefined) {
+      [...s.controllers].find((c) => c.sessionId === open.sessionId)?.post({ type: 'revealTurn', turn });
+    }
     return undefined;
   }
   let parsed: ParsedSessionFile;
@@ -310,6 +320,7 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
   const writer = new SessionFileWriter(path.dirname(file), deps(ctx), file);
   const controller = openPanel(s, { doc, writer, session, provider, models, cwd });
   for (const n of notices) controller.notice('warning', n);
+  if (turn !== undefined) controller.post({ type: 'revealTurn', turn });
   return controller;
 }
 

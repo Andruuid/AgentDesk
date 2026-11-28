@@ -14,6 +14,10 @@
 //   taking over the same stale lock in the same millisecond) is accepted.
 // - Within one window, callers of `withLock` queue in-process first, so a
 //   window never waits on its own lock file.
+// - Windows: while the holder deletes the file (release), other handles see
+//   it "delete pending" for a moment, and opening it fails with EPERM/EACCES
+//   instead of EEXIST/ENOENT. That is a busy lock, not an error: acquire
+//   polls again (until `timeoutMs`, then the error is thrown).
 
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -121,8 +125,15 @@ export class SharedLock {
     const deadline = this.now() + this.timeoutMs;
     for (;;) {
       const info: LockInfo = { pid: this.pid, token: randomBytes(8).toString('hex'), heartbeat: this.now() };
-      if (await this.tryCreate(info)) return this.lease(info);
-      const held = await this.readHolder();
+      let held: Awaited<ReturnType<SharedLock['readHolder']>>;
+      try {
+        if (await this.tryCreate(info)) return this.lease(info);
+        held = await this.readHolder();
+      } catch (err) {
+        if (!isDeletePending(err) || this.now() >= deadline) throw err;
+        await this.sleep(this.pollMs);
+        continue;
+      }
       if (held === undefined) continue; // released in between
       if (this.now() - held.heartbeat > this.staleMs) {
         await this.takeOver(held);
@@ -196,6 +207,12 @@ export class SharedLock {
       },
     };
   }
+}
+
+/** EPERM/EACCES: on Windows, a file another handle is deleting (or a real permission problem; acquire gives up at its deadline). */
+function isDeletePending(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPERM' || code === 'EACCES';
 }
 
 export function parseLockInfo(raw: string): LockInfo | undefined {

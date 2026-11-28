@@ -143,6 +143,7 @@ describe('SessionPersistence', () => {
       role: 'user',
       text: 'look at these',
       attachments: ['@src/checkout.ts', '#ticket.md'],
+      turn: 0,
     });
   });
 });

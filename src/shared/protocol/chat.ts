@@ -195,6 +195,8 @@ export const historyItemSchema = z.strictObject({
   permission: z.strictObject({ decision: permissionDecision, by: z.enum(['user', 'rule']) }).optional(),
   /** S-25: names of the files attached to a user message (`@src/a.ts`, `#ticket.md`), shown as chips. */
   attachments: z.array(z.string()).max(100).optional(),
+  /** S-34: index of the turn in the transcript (search hits name it; `revealTurn` scrolls to it). */
+  turn: z.number().int().nonnegative().optional(),
 });
 export type HistoryItem = z.infer<typeof historyItemSchema>;
 
@@ -287,6 +289,12 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
    * summarize (no `ask`); `running` while a wrap-up is in flight.
    */
   z.strictObject({ type: z.literal('wrapUp'), available: z.boolean(), running: z.boolean() }),
+  /**
+   * S-34: scroll the saved turn `turn` (HistoryItem.turn; the nearest shown
+   * one after it when that turn has no line, e.g. a file edit) into view and
+   * highlight it briefly. Opening a search hit sends it after `init`.
+   */
+  z.strictObject({ type: z.literal('revealTurn'), turn: z.number().int().nonnegative() }),
   /** S-26: text put into the empty message box (Continue from a handoff); never sent by itself. */
   z.strictObject({ type: z.literal('draft'), text: z.string().max(MAX_PROMPT) }),
   /** A vault-copy notice (S-24), added or updated by `id`. */

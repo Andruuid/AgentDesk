@@ -204,19 +204,24 @@ export function notifyCatalog(catalog: Catalog, saved: SavedFile): Promise<void>
   return catalog.applyChanges(changes);
 }
 
-/** Turns as the webview shows them when a session opens. */
+/**
+ * Turns as the webview shows them when a session opens. Each item carries
+ * `turn`, its index in the transcript (the search index's turn numbering),
+ * so S-34 can scroll to a search hit.
+ */
 export function historyItems(turns: readonly Turn[]): HistoryItem[] {
   const out: HistoryItem[] = [];
-  for (const t of turns) {
+  turns.forEach((t, turn) => {
+    const push = (item: HistoryItem): void => void out.push({ ...item, turn });
     if (t.kind === 'user') {
       // S-25: the attached files' names, shown as chips.
-      out.push({
+      push({
         role: 'user',
         text: t.text,
         ...(t.attachments?.length ? { attachments: t.attachments.slice(0, 100) } : {}),
       });
-    } else if (t.kind === 'assistant') out.push({ role: 'assistant', text: t.text });
-    else if (t.kind === 'notice') out.push({ role: 'notice', text: t.text, level: t.level });
+    } else if (t.kind === 'assistant') push({ role: 'assistant', text: t.text });
+    else if (t.kind === 'notice') push({ role: 'notice', text: t.text, level: t.level });
     else if (t.kind === 'tool') {
       const tool: ToolView = {
         callId: t.callId,
@@ -227,7 +232,7 @@ export function historyItems(turns: readonly Turn[]): HistoryItem[] {
         output: clampText(t.output),
         ...(t.error ? { error: t.error } : {}),
       };
-      out.push({ role: 'tool', text: t.title, tool });
+      push({ role: 'tool', text: t.title, tool });
     } else if (t.kind === 'shell') {
       const tool: ToolView = {
         callId: t.callId,
@@ -237,12 +242,12 @@ export function historyItems(turns: readonly Turn[]): HistoryItem[] {
         ok: t.exitCode === undefined || t.exitCode === 0,
         output: clampText(t.output),
       };
-      out.push({ role: 'tool', text: t.command, tool });
+      push({ role: 'tool', text: t.command, tool });
     } else if (t.kind === 'permission') {
-      out.push({ role: 'permission', text: t.title, permission: { decision: t.decision, by: t.by } });
+      push({ role: 'permission', text: t.title, permission: { decision: t.decision, by: t.by } });
     }
     // `fileEdit` turns are shown as files-touched chips (S-23, chat/filesTouched.ts), not as lines.
-  }
+  });
   return out;
 }
 
