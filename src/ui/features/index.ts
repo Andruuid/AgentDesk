@@ -22,6 +22,7 @@ import { boardFeature } from './board';
 import { branchDetectionFeature } from './branchDetection';
 import { chatFeature } from './chat';
 import { contextFilesFeature } from './contextFiles';
+import { externalAgentFeature } from './externalAgent';
 import { handoffFeature } from './handoff';
 import { inboxFeature } from './inbox';
 import { itemPanelFeature } from './itemPanel';
@@ -136,6 +137,7 @@ const FEATURES: readonly Feature[] = [
   handoffFeature,
   searchFeature,
   treeFilterFeature,
+  externalAgentFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

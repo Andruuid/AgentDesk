@@ -30,6 +30,11 @@
 // billing route on resume. Files from before S-37 have none; readers infer
 // it from `provider` (`sessionBilling`, marked inferred) and it is not
 // written back, so the inference stays visible.
+//
+// S-42 `kind`: `external` marks a stub session that ran in an agent outside
+// AgentDesk (VS Code's built-in Claude agent); it has no turns, and
+// `externalAgent` (e.g. `vscode-claude`) + `externalNote` say where the
+// transcript lives. Absent = a normal chat session (`sessionKind`).
 //   ---
 //
 //   # Analyse discount rules
@@ -162,6 +167,12 @@ export interface SessionMeta {
   providerSessionId?: string;
   /** `copilot` | `anthropic` (S-37); absent in older files (see `sessionBilling`). */
   billing?: string;
+  /** S-42: `external` for a stub of a session in another agent; absent = `chat` (see `sessionKind`). */
+  kind?: string;
+  /** S-42: which external agent holds the transcript (`vscode-claude`). */
+  externalAgent?: string;
+  /** S-42: where the transcript lives, for humans. */
+  externalNote?: string;
   /** Unknown front-matter keys, written back after the known ones. */
   extra: Record<string, unknown>;
 }
@@ -209,6 +220,9 @@ const KNOWN_KEYS = [
   'summary',
   'providerSessionId',
   'billing',
+  'kind',
+  'externalAgent',
+  'externalNote',
 ] as const;
 
 const metaSchema = z
@@ -227,6 +241,9 @@ const metaSchema = z
     summary: optionalText,
     providerSessionId: optionalText,
     billing: optionalText,
+    kind: optionalText,
+    externalAgent: optionalText,
+    externalNote: optionalText,
   })
   .loose();
 
@@ -270,6 +287,15 @@ export function billingMismatch(meta: { billing?: string; provider?: string }, p
   if (!b || !next || b.route === next) return undefined;
   const to = b.route === 'anthropic' ? 'Anthropic' : 'the Copilot plan';
   return `This session is billed to ${to}${b.inferred ? ' (inferred)' : ''} and a session never switches billing route, so it opens read-only.`;
+}
+
+// ---------------------------------------------------------------- kind (S-42)
+
+export type SessionKind = 'chat' | 'external';
+
+/** `external` for a stub of a session held by another agent; anything else (or absent) is `chat`. */
+export function sessionKind(meta: { kind?: string }): SessionKind {
+  return meta.kind?.trim().toLowerCase() === 'external' ? 'external' : 'chat';
 }
 
 /** A new session's front-matter. */
@@ -335,6 +361,9 @@ export function parseSessionHead(textIn: string): ParsedSessionHead {
   if (d.summary) meta.summary = d.summary;
   if (d.providerSessionId) meta.providerSessionId = d.providerSessionId;
   if (d.billing) meta.billing = d.billing;
+  if (d.kind?.trim()) meta.kind = d.kind.trim();
+  if (d.externalAgent) meta.externalAgent = d.externalAgent;
+  if (d.externalNote) meta.externalNote = d.externalNote;
   return { meta };
 }
 
@@ -355,6 +384,9 @@ function serializeMeta(meta: SessionMeta): string {
   };
   if (meta.providerSessionId) fm.providerSessionId = meta.providerSessionId;
   if (meta.billing) fm.billing = meta.billing;
+  if (meta.kind) fm.kind = meta.kind;
+  if (meta.externalAgent) fm.externalAgent = meta.externalAgent;
+  if (meta.externalNote) fm.externalNote = meta.externalNote;
   for (const [k, v] of Object.entries(meta.extra)) if (!(k in fm)) fm[k] = v;
   return stringifyYaml(fm, { lineWidth: 0 });
 }

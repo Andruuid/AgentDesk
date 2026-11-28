@@ -35,6 +35,7 @@ import {
   billingMismatch,
   newSessionMeta,
   sessionBilling,
+  sessionKind,
   type ParsedSessionFile,
   type SessionDocument,
 } from '../../core/session/sessionFile';
@@ -76,7 +77,7 @@ import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
 import { ProjectNode } from '../tree/nodes/projectNode';
-import { OPEN_SESSION_COMMAND, SessionNode } from '../tree/nodes/sessionNode';
+import { OPEN_EXTERNAL_SESSION_COMMAND, OPEN_SESSION_COMMAND, SessionNode } from '../tree/nodes/sessionNode';
 import { ChatPanel } from '../webviews/chatPanel';
 import type { Feature, FeatureContext } from './index';
 import { EDIT_PROJECT_COMMAND } from './projects';
@@ -266,6 +267,11 @@ async function openSession(
     const message = err instanceof Error ? err.message : String(err);
     ctx.log.error(`Open Session failed for ${file}: ${message}`, err);
     void vscode.window.showErrorMessage(`AgentDesk: could not open the session. ${message}`);
+    return undefined;
+  }
+  // S-42: an external stub has no transcript here; the externalAgent feature shows where it is.
+  if (parsed.meta && sessionKind(parsed.meta) === 'external') {
+    await vscode.commands.executeCommand(OPEN_EXTERNAL_SESSION_COMMAND, file);
     return undefined;
   }
   const notices: string[] = [];

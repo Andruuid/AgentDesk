@@ -59,6 +59,11 @@ export interface SessionEntry {
   readonly model: string | undefined;
   /** S-37: front-matter `billing` as recorded (absent in older files: `sessionBilling` infers it). */
   readonly billing?: string;
+  /** S-42: front-matter `kind` (`external` = stub of a session in another agent; see `sessionKind`). */
+  readonly kind?: string;
+  /** S-42: the external agent holding the transcript, and a note on where it lives. */
+  readonly externalAgent?: string;
+  readonly externalNote?: string;
   readonly status: string;
   readonly created: string;
   readonly updated: string;
@@ -141,6 +146,9 @@ export async function readSessionEntry(file: string, itemIdOf: string | undefine
     provider: m.provider,
     model: m.model,
     ...(m.billing ? { billing: m.billing } : {}),
+    ...(m.kind ? { kind: m.kind } : {}),
+    ...(m.externalAgent ? { externalAgent: m.externalAgent } : {}),
+    ...(m.externalNote ? { externalNote: m.externalNote } : {}),
     status: m.status,
     created: m.created,
     updated: m.updated,

@@ -4,12 +4,14 @@ import {
   billingMismatch,
   newSessionMeta,
   sessionBilling,
+  sessionKind,
   parseSessionFile,
   parseSessionHead,
   serializeSessionFile,
   type SessionDocument,
   type Turn,
 } from './sessionFile';
+import { sessionDocument } from '../index/indexDocuments';
 import { TranscriptRecorder, firstExchange, historyFromTurns } from './transcript';
 
 const NOW = new Date('2026-11-28T09:15:00.000Z');
@@ -240,6 +242,50 @@ describe('billing (S-37)', () => {
     );
     expect(billingMismatch({ provider: 'copilot' }, 'claude-code')).toMatch(/Copilot plan \(inferred\)/);
     expect(billingMismatch({ billing: 'anthropic' }, 'echo')).toBeUndefined();
+  });
+});
+
+describe('external sessions (S-42)', () => {
+  const external = (): SessionDocument => ({
+    meta: {
+      ...newSessionMeta({ id: 'ext-1', provider: 'vscode-claude-agent', workItem: 'shop/SHOP-482-x', now: NOW }),
+      title: 'SHOP-482 in VS Code Claude Agent',
+      billing: 'copilot',
+      kind: 'external',
+      externalAgent: 'vscode-claude',
+      externalNote: 'Transcript in VS Code Chat (Claude agent sessions), not in AgentDesk.',
+    },
+    turns: [],
+  });
+
+  it('round-trips kind, externalAgent and externalNote with zero turns', () => {
+    const d = external();
+    const text = serializeSessionFile(d);
+    expect(text).toMatch(/\nkind: external\nexternalAgent: vscode-claude\nexternalNote: /);
+    const parsed = parseSessionFile(text);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.turns).toEqual([]);
+    expect(parsed.meta).toEqual(d.meta);
+    expect(serializeSessionFile({ meta: parsed.meta!, turns: parsed.turns })).toBe(text);
+    expect(sessionKind(parsed.meta!)).toBe('external');
+  });
+
+  it('reads files without a kind (and unknown kinds) as chat, without writing one', () => {
+    const meta = parseSessionHead('---\nid: old-1\ntitle: Old\n---\n# Old\n').meta!;
+    expect(meta.kind).toBeUndefined();
+    expect(sessionKind(meta)).toBe('chat');
+    expect(serializeSessionFile({ meta, turns: [] })).not.toMatch(/kind|external/);
+    expect(sessionKind({ kind: ' External ' })).toBe('external');
+    expect(sessionKind({ kind: 'weird' })).toBe('chat');
+  });
+
+  it('is indexed for search like any session: title only, no turns', () => {
+    const text = serializeSessionFile(external());
+    const indexed = sessionDocument(
+      { file: 'x.md', id: 'ext-1', title: 't', updated: '', archived: false, itemId: undefined },
+      text,
+    );
+    expect(indexed.rows.map((r) => r.kind)).toEqual(['title']);
   });
 });
 
