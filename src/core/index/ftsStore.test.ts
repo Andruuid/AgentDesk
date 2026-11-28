@@ -1,0 +1,126 @@
+import { promises as fs, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FtsStore, ftsQuery, IndexNotReadyError, INDEX_FILE_NAME } from './ftsStore';
+import { newSessionMeta, serializeSessionFile, type Turn } from '../session/sessionFile';
+import { sessionDocument } from './indexDocuments';
+
+let dir: string;
+let dbFile: string;
+const open: FtsStore[] = [];
+function sessionText(opts: { id: string; title: string; updated: string; turns: Turn[] }): string {
+  const meta = newSessionMeta({ id: opts.id, provider: 'lm', title: opts.title });
+  meta.updated = opts.updated;
+  return serializeSessionFile({ meta, turns: opts.turns });
+}
+
+const openStore = (readOnly = false): FtsStore => {
+  const s = FtsStore.open(dbFile, { readOnly });
+  open.push(s);
+  return s;
+};
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentdesk-fts-'));
+  dbFile = path.join(dir, 'index', INDEX_FILE_NAME);
+});
+afterEach(async () => {
+  for (const s of open.splice(0)) s.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+function add(store: FtsStore, id: string, title: string, updated: string, turns: Turn[]): string {
+  const file = path.join(dir, 'vault', `${id}.md`);
+  const doc = sessionDocument(
+    { file, id, title, updated, archived: false },
+    sessionText({ id, title, updated, turns }),
+  );
+  store.upsert(doc, { mtime: 1, size: 1 });
+  return file;
+}
+
+describe('ftsQuery', () => {
+  it('quotes tokens and makes the last one a prefix', () => {
+    expect(ftsQuery('banker roundin')).toBe('"banker" "roundin"*');
+    expect(ftsQuery('  "a" OR b-c ')).toBe('"a" "OR" "b" "c"*');
+    expect(ftsQuery(' -- ')).toBeUndefined();
+  });
+});
+
+describe('FtsStore', () => {
+  it('finds a word by its prefix (AC1)', () => {
+    const store = openStore();
+    const file = add(store, 's1', 'Totals', '2026-11-01T00:00:00Z', [
+      { kind: 'assistant', text: 'The rounding is off by a cent.' },
+    ]);
+    add(store, 's2', 'Other', '2026-11-01T00:00:00Z', [{ kind: 'assistant', text: 'Nothing related.' }]);
+    const hits = store.search('roundin');
+    expect(hits.map((h) => h.file)).toEqual([file]);
+    expect(hits[0]).toMatchObject({ sessionId: 's1', turn: 0, kind: 'assistant' });
+    expect(hits[0]?.snippet).toContain('rounding');
+  });
+
+  it('finds a word that only occurs in tool output (AC3)', () => {
+    const store = openStore();
+    const file = add(store, 's1', 'Search', '2026-11-01T00:00:00Z', [
+      { kind: 'user', text: 'look for it' },
+      {
+        kind: 'tool',
+        callId: 'c',
+        tool: 'grep',
+        toolKind: 'search',
+        title: 'grep',
+        ok: true,
+        output: 'src/money.ts: halfEvenRounder()',
+      },
+    ]);
+    const hits = store.search('halfevenrounder');
+    expect(hits.map((h) => [h.file, h.turn, h.kind])).toEqual([[file, 1, 'tool']]);
+  });
+
+  it('breaks equal scores by recency, newest first (AC2), one hit per session', () => {
+    const store = openStore();
+    const turns = [{ kind: 'assistant' as const, text: 'voucher stacking rules' }];
+    const older = add(store, 'old', 'Same', '2026-10-01T00:00:00Z', turns);
+    const newer = add(store, 'new', 'Same', '2026-11-20T00:00:00Z', turns);
+    const both = add(store, 'twice', 'Unrelated', '2026-09-01T00:00:00Z', [
+      { kind: 'user', text: 'voucher' },
+      { kind: 'assistant', text: 'voucher voucher voucher' },
+    ]);
+    const hits = store.search('vouch');
+    expect(hits.filter((h) => h.file !== both).map((h) => h.file)).toEqual([newer, older]);
+    expect(hits.filter((h) => h.file === both)).toHaveLength(1);
+  });
+
+  it('replaces and removes a document', () => {
+    const store = openStore();
+    const file = add(store, 's1', 'A', '2026-11-01T00:00:00Z', [{ kind: 'user', text: 'alpha' }]);
+    add(store, 's1', 'A', '2026-11-02T00:00:00Z', [{ kind: 'user', text: 'beta' }]);
+    expect(store.count()).toBe(1);
+    expect(store.search('alpha')).toEqual([]);
+    expect(store.search('beta')).toHaveLength(1);
+    expect(store.stamps().size).toBe(1);
+    store.remove(file);
+    expect(store.search('beta')).toEqual([]);
+    expect(store.count()).toBe(0);
+  });
+
+  it('a read-only connection sees the writer commits; a missing index is not ready', () => {
+    expect(() => openStore(true)).toThrow(IndexNotReadyError);
+    const writer = openStore();
+    const reader = openStore(true);
+    add(writer, 's1', 'A', '2026-11-01T00:00:00Z', [{ kind: 'user', text: 'gamma' }]);
+    expect(reader.search('gamma')).toHaveLength(1);
+    expect(() => reader.remove('x')).toThrow(/read-only/);
+  });
+
+  it('rebuilds a corrupt index file', async () => {
+    await fs.mkdir(path.dirname(dbFile), { recursive: true });
+    writeFileSync(dbFile, 'this is not a database, just text that fills the sqlite header area');
+    const store = openStore();
+    expect(store.count()).toBe(0);
+    add(store, 's1', 'A', '2026-11-01T00:00:00Z', [{ kind: 'user', text: 'delta' }]);
+    expect(store.search('delta')).toHaveLength(1);
+  });
+});

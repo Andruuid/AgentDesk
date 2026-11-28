@@ -49,6 +49,7 @@ describe('AgentDesk activation', () => {
       'agentdesk.quickSwitch',
       'agentdesk.wrapUp',
       'agentdesk.continueItem',
+      'agentdesk.search',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

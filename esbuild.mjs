@@ -1,6 +1,8 @@
 // Bundles the extension host code into one CommonJS file.
-// Later slices add entries here (search worker in S-31); the webview
-// package is built by Vite from webview-ui/ (S-05).
+// S-31 adds the search index worker (`dist/indexWorker.js`, run in a
+// worker_threads Worker). `node:sqlite` is Node's built-in SQLite (the
+// extension host of VS Code >= 1.146 runs Node 24), so it stays external.
+// The webview package is built by Vite from webview-ui/ (S-05).
 import * as esbuild from 'esbuild';
 
 const production = process.argv.includes('--production');
@@ -8,13 +10,13 @@ const watch = process.argv.includes('--watch');
 
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints: { extension: 'src/extension.ts' },
+  entryPoints: { extension: 'src/extension.ts', indexWorker: 'src/core/index/indexWorker.ts' },
   outdir: 'dist',
   bundle: true,
   format: 'cjs',
   platform: 'node',
   target: 'node20',
-  external: ['vscode'],
+  external: ['vscode', 'node:sqlite'],
   sourcemap: !production,
   minify: production,
   logLevel: 'warning',
