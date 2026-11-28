@@ -21,10 +21,24 @@
 //   `abortRequested`), else `error`.
 // - Text streamed but never completed (Stop mid-stream) is sent as
 //   `message` before the turn ends, so the transcript keeps it.
-// - Tool calls only give a transient `status` line here; tool entries,
-//   permissions and files touched are S-38.
+// - S-38, tools: each complete `tool_use` block of a top-level `assistant`
+//   message -> `toolCall` (kind by claudeToolKind, never by exact name: the
+//   transcript makes a `shell` turn of kind shell); the `user` message's
+//   `tool_result` blocks -> `toolResult` with the full output. The
+//   streamed `content_block_start` of a tool still gives a transient
+//   `status` line, since the complete block comes later.
+// - S-38, file edits: a successful edit-kind call -> `fileEdit { phase:
+//   'applied' }` after its result. The before-content is the snapshot the
+//   session took when the user approved (`noteProposed`, pre-edit snapshot);
+//   a write Claude made without asking (no callback, e.g. a mode that
+//   auto-allows edits) has none, so files touched diffs it against `git HEAD`
+//   and S-24's per-turn check still looks at it. The tool result
+//   (`tool_use_result`: Write `{type, content}`, Edit `{originalFile,
+//   structuredPatch}`, NotebookEdit `{updated_file}`) gives the after-content
+//   and the patch; a `staged` result changed nothing.
 
-import type { AgentErrorCode, AgentEvent } from '../types';
+import { claudeToolKind, titleFor, type ClaudeProposedFile } from './claudePermissionPolicy';
+import type { AgentErrorCode, AgentEvent, ToolKind } from '../types';
 
 /** The part of an SDK message the mapper reads. */
 export interface ClaudeSdkMessage {
@@ -39,6 +53,19 @@ interface ContentBlock {
   type?: string;
   text?: string;
   name?: string;
+  id?: string;
+  input?: unknown;
+  tool_use_id?: string;
+  content?: unknown;
+  is_error?: boolean;
+}
+
+interface PatchHunk {
+  oldStart?: number;
+  oldLines?: number;
+  newStart?: number;
+  newLines?: number;
+  lines?: unknown;
 }
 
 export interface ClaudeTurnError {
@@ -60,6 +87,10 @@ export class ClaudeEventMapper {
   private lastText = '';
   private pendingError: ClaudeTurnError | undefined;
   private finals = 0;
+  /** S-38: tool calls of this turn by tool_use id. */
+  private readonly calls = new Map<string, { tool: string; kind: ToolKind; input: Record<string, unknown> }>();
+  /** S-38: pre-edit snapshots of approved edits, by tool_use id. */
+  private readonly proposed = new Map<string, ClaudeProposedFile>();
 
   constructor(
     readonly sessionId: string,
@@ -85,7 +116,14 @@ export class ClaudeEventMapper {
     this.blocks.clear();
     this.lastText = '';
     this.pendingError = undefined;
+    this.calls.clear();
+    this.proposed.clear();
     return this.announce();
+  }
+
+  /** S-38: an approved edit's pre-edit snapshot; reported with the applied edit after the call's result. */
+  noteProposed(callId: string | undefined, file: ClaudeProposedFile): void {
+    if (callId) this.proposed.set(callId, file);
   }
 
   /** Stop was pressed: the turn's end (result or throw) is `done aborted`. */
@@ -120,6 +158,8 @@ export class ClaudeEventMapper {
         return this.inTurn ? this.streamEvent(m.event as Record<string, unknown> | undefined) : [];
       case 'assistant':
         return this.inTurn ? this.assistant(m) : [];
+      case 'user':
+        return this.inTurn ? this.toolResults(m) : [];
       case 'result':
         return this.result(m);
       default:
@@ -192,12 +232,57 @@ export class ClaudeEventMapper {
     }
     const out: AgentEvent[] = [];
     for (const b of content) {
+      if (b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') {
+        const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>;
+        const kind = claudeToolKind(b.name);
+        this.calls.set(b.id, { tool: b.name, kind, input });
+        const file = str(input.file_path) ?? str(input.notebook_path) ?? str(input.path);
+        const title = (kind === 'shell' && str(input.description)) || titleFor(b.name, kind, input, file);
+        out.push({ type: 'toolCall', callId: b.id, tool: b.name, kind, title, input });
+        continue;
+      }
       if (b.type !== 'text' || typeof b.text !== 'string') continue;
       const key =
         (id && [...this.partial.keys()].find((k) => k.startsWith(`${id}#`))) || `${id ?? 'm'}#t${++this.finals}`;
       this.partial.delete(key);
       this.lastText = b.text;
       out.push({ type: 'message', messageId: key, text: b.text });
+    }
+    return out;
+  }
+
+  /** A `user` message: the results of tool calls (and the edits they applied). */
+  private toolResults(m: ClaudeSdkMessage): AgentEvent[] {
+    const message = (m.message ?? {}) as { content?: unknown };
+    if (!Array.isArray(message.content)) return [];
+    const results = (message.content as ContentBlock[]).filter(
+      (b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string',
+    );
+    // The structured result belongs to the message's one tool result.
+    const structured =
+      results.length === 1 && m.tool_use_result && typeof m.tool_use_result === 'object'
+        ? (m.tool_use_result as Record<string, unknown>)
+        : undefined;
+    const out: AgentEvent[] = [];
+    for (const r of results) {
+      const callId = r.tool_use_id!;
+      const ok = r.is_error !== true;
+      const output = resultText(r.content);
+      out.push({
+        type: 'toolResult',
+        callId,
+        ok,
+        output,
+        ...(!ok ? { error: output.trim() || 'The tool failed.' } : {}),
+      });
+      const call = this.calls.get(callId);
+      this.calls.delete(callId);
+      const plan = this.proposed.get(callId);
+      this.proposed.delete(callId);
+      if (ok && call?.kind === 'edit') {
+        const edit = appliedEdit(callId, call.input, plan, structured);
+        if (edit) out.push(edit);
+      }
     }
     return out;
   }
@@ -248,6 +333,66 @@ export class ClaudeEventMapper {
     this.partial.clear();
     return out;
   }
+}
+
+/** The applied `fileEdit` of a successful edit call, or undefined (no absolute path, staged). */
+function appliedEdit(
+  callId: string,
+  input: Record<string, unknown>,
+  plan: ClaudeProposedFile | undefined,
+  r: Record<string, unknown> | undefined,
+): AgentEvent | undefined {
+  if (r?.staged === true) return undefined;
+  const file =
+    str(r?.filePath) ?? str(r?.notebook_path) ?? plan?.path ?? str(input.file_path) ?? str(input.notebook_path);
+  if (!file || !isAbsolute(file)) return undefined;
+  const created = r?.type === 'create' || (plan !== undefined && plan.before === undefined);
+  // Only the snapshot taken at approval counts as the pre-edit content (see header).
+  const before = created ? undefined : plan?.before;
+  const after = str(r?.content) ?? str(r?.updated_file) ?? plan?.after;
+  const unknown = before === undefined && !created;
+  return {
+    type: 'fileEdit',
+    callId,
+    path: file,
+    op: created ? 'create' : 'edit',
+    phase: 'applied',
+    ...(before !== undefined ? { before } : {}),
+    ...(after !== undefined ? { after } : {}),
+    // Without the before-content the transcript can't build a diff: the tool's patch, or none.
+    ...(unknown ? { diff: patchDiff(file, r?.structuredPatch) ?? '' } : {}),
+  };
+}
+
+/** A unified diff from the tool result's `structuredPatch` hunks. */
+export function patchDiff(file: string, hunks: unknown): string | undefined {
+  if (!Array.isArray(hunks) || !hunks.length) return undefined;
+  const name = file.replace(/\\/g, '/');
+  const lines = [`--- a/${name}`, `+++ b/${name}`];
+  for (const h of hunks as PatchHunk[]) {
+    if (!Array.isArray(h.lines)) continue;
+    lines.push(`@@ -${num(h.oldStart)},${num(h.oldLines)} +${num(h.newStart)},${num(h.newLines)} @@`);
+    for (const l of h.lines) if (typeof l === 'string') lines.push(l);
+  }
+  return lines.join('\n') + '\n';
+}
+
+/** A tool_result's content (a string or text blocks) as text. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as ContentBlock[])
+    .map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : b.type === 'image' ? '[image]' : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function isAbsolute(p: string): boolean {
+  return /^([a-zA-Z]:[\\/]|[\\/])/.test(p);
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : undefined;
 }
 
 function num(v: unknown): number {
