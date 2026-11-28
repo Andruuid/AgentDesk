@@ -1,14 +1,14 @@
-// In-memory catalog of vault metadata (S-04). No vscode import.
+// In-memory catalog of vault metadata (S-04, items S-06). No vscode import.
 //
 // Performance rule 3 ("Metadata, not files"): tree, board, Today, switcher
 // and auto-archive read front-matter from here, never from disk. The
 // catalog loads in the background, then applies batched watcher changes
-// incrementally: only the affected `project.md` files are re-read.
+// incrementally: only the affected `project.md` / `item.md` files are re-read.
 //
 // Extension points (later slices):
-// - S-06 / S-19 add items and sessions as new maps with their own getters and
-//   an `items` / `sessions` field on CatalogChange. Existing consumers keep
-//   working because they only look at the fields they know.
+// - S-19 adds sessions as a new map with its own getters and a `sessions`
+//   field on CatalogChange. Existing consumers keep working because they only
+//   look at the fields they know.
 // - A persistent cache can seed `load` from disk before the rescan without
 //   touching consumers: they only see `ready()`, the getters and `onDidChange`.
 //
@@ -17,9 +17,10 @@
 import * as path from 'node:path';
 import { isAtomicTempFile } from './atomicWrite';
 import type { FileChange } from './changeBatcher';
+import { ITEM_FILE, ITEMS_DIR, compareItems, itemId, listItems, readItemEntry, type ItemEntry } from './itemRepo';
 import { compareProjects, listProjects, readProjectEntry, vaultExists, type ProjectEntry } from './vaultReader';
 
-/** Ids (project slugs, later item/session ids) that changed in one update. */
+/** Ids (project slugs, item ids `<slug>/<folder>`, later session ids) that changed in one update. */
 export interface EntityDelta {
   readonly added: readonly string[];
   readonly changed: readonly string[];
@@ -35,6 +36,8 @@ export interface CatalogChange {
   readonly vaultExistsChanged: boolean;
   /** Present when at least one project was added, changed or removed. */
   readonly projects?: EntityDelta;
+  /** Present when at least one work item was added, changed or removed (ids `<slug>/<folder>`). */
+  readonly items?: EntityDelta;
 }
 
 export interface CatalogDisposable {
@@ -51,16 +54,30 @@ export interface CatalogReader {
   /** Projects sorted by name. */
   projects(): readonly ProjectEntry[];
   project(slug: string): ProjectEntry | undefined;
+  /** Work items of one project (archived included), sorted by key, then title. */
+  itemsOf(projectSlug: string): readonly ItemEntry[];
+  /** All work items of all projects (archived included). Unsorted. */
+  allItems(): readonly ItemEntry[];
+  /** One work item by id `<slug>/<folder>`. */
+  item(id: string): ItemEntry | undefined;
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable;
 }
 
 export type CatalogErrorLogger = (message: string, err: unknown) => void;
 
+interface State {
+  readonly projects: Map<string, ProjectEntry>;
+  readonly items: Map<string, ItemEntry>;
+}
+
 export class Catalog implements CatalogReader {
   private _root: string | undefined;
   private _exists = false;
   private bySlug = new Map<string, ProjectEntry>();
+  private byItem = new Map<string, ItemEntry>();
   private sorted: readonly ProjectEntry[] | undefined;
+  private itemsByProject: Map<string, readonly ItemEntry[]> | undefined;
+  private allItemsList: readonly ItemEntry[] | undefined;
   private queue: Promise<void> = Promise.resolve();
   private generation = 0;
   private loadedOnce = false;
@@ -93,6 +110,29 @@ export class Catalog implements CatalogReader {
     return this.bySlug.get(slug);
   }
 
+  itemsOf(projectSlug: string): readonly ItemEntry[] {
+    if (!this.itemsByProject) {
+      const groups = new Map<string, ItemEntry[]>();
+      for (const item of this.byItem.values()) {
+        const list = groups.get(item.projectSlug);
+        if (list) list.push(item);
+        else groups.set(item.projectSlug, [item]);
+      }
+      for (const list of groups.values()) list.sort(compareItems);
+      this.itemsByProject = groups;
+    }
+    return this.itemsByProject.get(projectSlug) ?? [];
+  }
+
+  allItems(): readonly ItemEntry[] {
+    this.allItemsList ??= [...this.byItem.values()];
+    return this.allItemsList;
+  }
+
+  item(id: string): ItemEntry | undefined {
+    return this.byItem.get(id);
+  }
+
   onDidChange(listener: (change: CatalogChange) => void): CatalogDisposable {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -111,7 +151,10 @@ export class Catalog implements CatalogReader {
     return this._root === undefined ? this.ready() : this.load(this._root);
   }
 
-  /** Applies one batch from the watcher, re-reading only affected `project.md` files. */
+  /**
+   * Applies one batch from the watcher (or from a write in this window),
+   * re-reading only affected `project.md` / `item.md` files.
+   */
   applyChanges(changes: readonly FileChange[]): Promise<void> {
     const gen = this.generation;
     return this.enqueue(async () => {
@@ -120,15 +163,38 @@ export class Catalog implements CatalogReader {
       const plan = planChanges(root, changes);
       if (plan === 'ignore') return;
       if (plan === 'full' || !this._exists) return this.reload(root, gen);
-      const entries = await Promise.all(
-        [...plan].map(async (slug) => [slug, await readProjectEntry(root, slug)] as const),
-      );
+      // A project.md that appears in a folder that already has items brings them along.
+      for (const slug of plan.projects) if (!this.bySlug.has(slug)) plan.itemLists.add(slug);
+
+      const [projects, itemLists, items] = await Promise.all([
+        Promise.all([...plan.projects].map(async (slug) => [slug, await readProjectEntry(root, slug)] as const)),
+        Promise.all([...plan.itemLists].map(async (slug) => [slug, await listItems(root, slug)] as const)),
+        Promise.all(
+          [...plan.items].map(async (id) => {
+            const [slug, folder] = splitId(id);
+            return [id, await readItemEntry(root, slug, folder)] as const;
+          }),
+        ),
+      ]);
       if (gen !== this.generation) return;
-      const next = new Map(this.bySlug);
-      for (const [slug, entry] of entries) {
-        if (entry) next.set(slug, entry);
-        else next.delete(slug);
+
+      const next: State = { projects: new Map(this.bySlug), items: new Map(this.byItem) };
+      for (const [slug, entry] of projects) {
+        if (entry) next.projects.set(slug, entry);
+        else next.projects.delete(slug);
       }
+      for (const [slug, list] of itemLists) {
+        for (const [id, item] of next.items) if (item.projectSlug === slug) next.items.delete(id);
+        for (const item of list) next.items.set(item.id, item);
+      }
+      for (const [id, entry] of items) {
+        const [slug] = splitId(id);
+        if (plan.itemLists.has(slug)) continue; // already re-listed above
+        if (entry) next.items.set(id, entry);
+        else next.items.delete(id);
+      }
+      // Items of a project that is gone go with it.
+      for (const [id, item] of next.items) if (!next.projects.has(item.projectSlug)) next.items.delete(id);
       this.commit(root, this._exists, next, false);
     });
   }
@@ -142,19 +208,31 @@ export class Catalog implements CatalogReader {
   private async reload(root: string, gen: number): Promise<void> {
     const exists = await vaultExists(root);
     const list = exists ? await listProjects(root) : [];
+    const itemLists = await Promise.all(list.map((p) => listItems(root, p.slug)));
     if (gen !== this.generation) return;
-    this.commit(root, exists, new Map(list.map((p) => [p.slug, p])), root !== this._root);
+    this.commit(
+      root,
+      exists,
+      { projects: new Map(list.map((p) => [p.slug, p])), items: new Map(itemLists.flat().map((i) => [i.id, i])) },
+      root !== this._root,
+    );
   }
 
-  private commit(root: string, exists: boolean, next: Map<string, ProjectEntry>, reset: boolean): void {
-    const projects = diff(this.bySlug, next);
+  private commit(root: string, exists: boolean, next: State, reset: boolean): void {
+    const projects = diff(this.bySlug, next.projects);
+    const items = diff(this.byItem, next.items);
     const vaultExistsChanged = exists !== this._exists;
     this._root = root;
     this._exists = exists;
-    this.bySlug = next;
+    this.bySlug = next.projects;
+    this.byItem = next.items;
     if (projects) this.sorted = undefined;
-    if (!reset && !vaultExistsChanged && !projects) return;
-    this.emit({ root, reset, vaultExistsChanged, ...(projects ? { projects } : {}) });
+    if (items) {
+      this.itemsByProject = undefined;
+      this.allItemsList = undefined;
+    }
+    if (!reset && !vaultExistsChanged && !projects && !items) return;
+    this.emit({ root, reset, vaultExistsChanged, ...(projects ? { projects } : {}), ...(items ? { items } : {}) });
   }
 
   private emit(change: CatalogChange): void {
@@ -179,14 +257,29 @@ export class Catalog implements CatalogReader {
   }
 }
 
+/** Work a watcher batch needs, short of a full reload. */
+export interface ChangePlan {
+  /** Project slugs whose `project.md` must be re-read. */
+  readonly projects: Set<string>;
+  /** Project slugs whose whole `items/` folder must be re-listed. */
+  readonly itemLists: Set<string>;
+  /** Item ids `<slug>/<folder>` whose `item.md` must be re-read. */
+  readonly items: Set<string>;
+}
+
 /**
  * Maps a batch to the work it needs: 'full' (vault root or `projects/` itself
- * changed), a set of project slugs to re-read, or 'ignore'. Temp files of
- * atomicWrite and paths outside the root or below a project folder (items,
- * sessions: later slices) are ignored.
+ * changed), a ChangePlan, or 'ignore'. Temp files of atomicWrite, paths
+ * outside the root and files inside an item folder other than `item.md`
+ * (context/, sessions/: later slices) are ignored.
+ *
+ * - `projects/<slug>` (folder created/deleted/moved): project + its items
+ * - `projects/<slug>/project.md`: the project only
+ * - `projects/<slug>/items`: re-list that project's items
+ * - `projects/<slug>/items/<folder>` or `…/<folder>/item.md`: that item only
  */
-export function planChanges(root: string, changes: readonly FileChange[]): 'full' | 'ignore' | Set<string> {
-  const slugs = new Set<string>();
+export function planChanges(root: string, changes: readonly FileChange[]): 'full' | 'ignore' | ChangePlan {
+  const plan: ChangePlan = { projects: new Set(), itemLists: new Set(), items: new Set() };
   for (const change of changes) {
     if (isAtomicTempFile(change.path)) continue;
     const rel = path.relative(root, change.path);
@@ -196,23 +289,35 @@ export function planChanges(root: string, changes: readonly FileChange[]): 'full
     if (parts[0] !== 'projects') continue;
     if (parts.length === 1) return 'full';
     const slug = parts[1]!;
-    if (parts.length === 2 || (parts.length === 3 && parts[2] === 'project.md')) slugs.add(slug);
+    if (parts.length === 2) {
+      plan.projects.add(slug);
+      plan.itemLists.add(slug);
+    } else if (parts.length === 3 && parts[2] === 'project.md') {
+      plan.projects.add(slug);
+    } else if (parts[2] === ITEMS_DIR) {
+      if (parts.length === 3) plan.itemLists.add(slug);
+      else if (parts.length === 4 || (parts.length === 5 && parts[4] === ITEM_FILE)) {
+        plan.items.add(itemId(slug, parts[3]!));
+      }
+    }
   }
-  return slugs.size ? slugs : 'ignore';
+  return plan.projects.size || plan.itemLists.size || plan.items.size ? plan : 'ignore';
 }
 
-function diff(
-  prev: ReadonlyMap<string, ProjectEntry>,
-  next: ReadonlyMap<string, ProjectEntry>,
-): EntityDelta | undefined {
+function splitId(id: string): [string, string] {
+  const i = id.indexOf('/');
+  return [id.slice(0, i), id.slice(i + 1)];
+}
+
+function diff<T>(prev: ReadonlyMap<string, T>, next: ReadonlyMap<string, T>): EntityDelta | undefined {
   const added: string[] = [];
   const changed: string[] = [];
   const removed: string[] = [];
-  for (const [slug, entry] of next) {
-    const old = prev.get(slug);
-    if (!old) added.push(slug);
-    else if (JSON.stringify(old) !== JSON.stringify(entry)) changed.push(slug);
+  for (const [id, entry] of next) {
+    const old = prev.get(id);
+    if (!old) added.push(id);
+    else if (old !== entry && JSON.stringify(old) !== JSON.stringify(entry)) changed.push(id);
   }
-  for (const slug of prev.keys()) if (!next.has(slug)) removed.push(slug);
+  for (const id of prev.keys()) if (!next.has(id)) removed.push(id);
   return added.length || changed.length || removed.length ? { added, changed, removed } : undefined;
 }
