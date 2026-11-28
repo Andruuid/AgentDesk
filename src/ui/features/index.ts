@@ -5,7 +5,9 @@
 // extension.ts does not grow; a new slice adds its module and ONE line to
 // the FEATURES list below (append-only, so parallel lanes merge cleanly).
 
+import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
 import { AgentDeskTree } from '../tree/agentDeskTree';
@@ -28,6 +30,15 @@ export interface FeatureContext {
    * first check passes. Call `writeLock.assertWritable()` before every vault write.
    */
   readonly writeLock: WriteLock;
+  /**
+   * Cross-window lock `<globalStorage>/runtime/vault.lock` (S-03). Use
+   * `vaultLock.withLock` for read-modify-write of shared vault files.
+   */
+  readonly vaultLock: SharedLock;
+  /** Fires after this window wrote or removed a project (the git-guard re-checks repos[]). */
+  readonly onDidChangeProjects: vscode.Event<void>;
+  /** Call after writing project.md files; refreshes the tree and fires onDidChangeProjects. */
+  projectsChanged(): void;
 }
 
 export interface Feature {
@@ -43,6 +54,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
   const log = vscode.window.createOutputChannel('AgentDesk', { log: true });
   const tree = new AgentDeskTree(log);
   const vaultChanged = new vscode.EventEmitter<string>();
+  const projectsChanged = new vscode.EventEmitter<void>();
   const vaultRoot = (): string =>
     resolveVaultPath(vscode.workspace.getConfiguration('agentdesk').get<string>('vaultPath'));
 
@@ -50,6 +62,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     log,
     tree,
     vaultChanged,
+    projectsChanged,
     vscode.window.createTreeView(TREE_VIEW_ID, { treeDataProvider: tree, showCollapseAll: true }),
     vscode.commands.registerCommand('agentdesk.refreshTree', () => tree.refresh()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -66,6 +79,12 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
     vaultRoot,
     onDidChangeVaultRoot: vaultChanged.event,
     writeLock: new WriteLock(),
+    vaultLock: new SharedLock(path.join(extension.globalStorageUri.fsPath, 'runtime', 'vault.lock')),
+    onDidChangeProjects: projectsChanged.event,
+    projectsChanged: () => {
+      tree.refresh();
+      projectsChanged.fire();
+    },
   };
 
   for (const feature of FEATURES) {

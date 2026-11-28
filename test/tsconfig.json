@@ -1,0 +1,11 @@
+{
+  // Smoke tests (S-03): run inside VS Code by @vscode/test-cli with Mocha
+  // globals. Separate from the root tsconfig so Mocha's globals never leak
+  // into src/ (unit tests import from vitest explicitly).
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "mocha"]
+  },
+  "include": ["**/*.ts"],
+  "exclude": []
+}

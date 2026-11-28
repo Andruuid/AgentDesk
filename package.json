@@ -45,6 +45,12 @@
         "title": "Refresh",
         "category": "AgentDesk",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentdesk.newProject",
+        "title": "New Project",
+        "category": "AgentDesk",
+        "icon": "$(add)"
       }
     ],
     "menus": {
@@ -53,6 +59,11 @@
           "command": "agentdesk.refreshTree",
           "when": "view == agentdesk.tree",
           "group": "navigation"
+        },
+        {
+          "command": "agentdesk.newProject",
+          "when": "view == agentdesk.tree",
+          "group": "navigation@0"
         }
       ]
     },
@@ -69,7 +80,7 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -81,7 +92,9 @@
     "check:full": "npm run typecheck && npm run lint && vitest run && npm run build",
     "vscode:prepublish": "npm run build:prod",
     "package": "vsce package --no-dependencies --skip-license",
-    "ci": "npm run check:full && npm run package"
+    "ci": "npm run check:full && npm run package",
+    "build:smoke": "esbuild test/smoke/*.test.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:mocha --outdir=out/test/smoke --log-level=warning",
+    "test:smoke": "npm run build && npm run build:smoke && vscode-test"
   },
   "dependencies": {
     "yaml": "^2.9.1",
@@ -89,8 +102,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/mocha": "^10.0.10",
     "@types/node": "~22.20.7",
     "@types/vscode": "~1.146.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.6.7",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",

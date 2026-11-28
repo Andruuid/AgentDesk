@@ -1,5 +1,5 @@
-// Git-guard UI (S-02). Checks the vault on activation and whenever
-// `agentdesk.vaultPath` changes, drives ctx.writeLock, shows a modal error
+// Git-guard UI (S-02). Checks the vault on activation, whenever
+// `agentdesk.vaultPath` changes and after projects were written (S-03), drives ctx.writeLock, shows a modal error
 // when blocked and a "write-locked" line at the top of the tree.
 // Performance rule 1: the check runs in the background, never awaited here.
 
@@ -62,6 +62,7 @@ export const vaultGuardFeature: Feature = {
     ctx.extension.subscriptions.push(
       { dispose: () => lockListener.dispose() },
       ctx.onDidChangeVaultRoot(start),
+      ctx.onDidChangeProjects(start), // S-03: repos[] of a new project must be checked too
       ctx.tree.registerChildren(
         ROOT_KIND,
         () => {
