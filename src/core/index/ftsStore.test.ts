@@ -170,7 +170,9 @@ describe('FtsStore', () => {
     const pdf = path.join(dir, 'vault', 'spec.pdf');
     const stamp = { mtime: 1_000, size: 42 };
     store.putPdfText(pdf, stamp, { status: 'text', pages: 2, text: 'minimum order value' });
-    expect(store.cachedPdfText(pdf.toUpperCase(), stamp)).toEqual({
+    // Paths compare case-insensitively on Windows and macOS only (pathKey).
+    const sameFile = process.platform === 'win32' || process.platform === 'darwin' ? pdf.toUpperCase() : pdf;
+    expect(store.cachedPdfText(sameFile, stamp)).toEqual({
       status: 'text',
       pages: 2,
       text: 'minimum order value',

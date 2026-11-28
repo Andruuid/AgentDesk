@@ -92,7 +92,12 @@ describe('AgentDesk activation', () => {
       await vscode.commands.executeCommand('agentdesk.clearActiveItem');
     } finally {
       await config.update('vaultPath', undefined, vscode.ConfigurationTarget.Global);
-      await fs.rm(vault, { recursive: true, force: true });
+      // Windows: the vault watcher of the old path may still hold the folder
+      // for a moment after the setting changes, so retry; a temp folder that
+      // still can't be removed is left to the OS rather than failing the test.
+      await fs
+        .rm(vault, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+        .catch((err: unknown) => console.warn(`could not remove ${vault}: ${String(err)}`));
     }
 
     const after = await Promise.all(settingsFiles.map(readOrUndefined));
