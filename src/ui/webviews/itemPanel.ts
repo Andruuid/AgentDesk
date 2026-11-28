@@ -13,8 +13,9 @@
 //
 // S-13: "Add Files…", pin / unpin (through ItemContextActions) and missing
 // pins (checked with the file re-read, so on item.md / context/ changes).
-// Later slices append here: S-14 drop,
-// S-26 handoff / Continue / files touched.
+// S-14: drops — VS Code Explorer URIs go to ItemContextActions.addPaths
+// (the "Add Files…" copy path); OS files stream in chunks (itemDrop.ts).
+// Later slices append here: S-26 handoff / Continue / files touched.
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -29,6 +30,7 @@ import { insertAtCursor, type LastEditorTracker } from '../chat/insertAtCursor';
 import type { ItemContextActions } from '../features/contextFiles';
 import { OPEN_SESSION_COMMAND } from '../tree/nodes/sessionNode';
 import { themeKind } from './boardPanel';
+import { ItemDropReceiver } from './itemDrop';
 import { buildWebviewHtml } from './webviewHtml';
 
 export const ITEM_VIEW_TYPE = 'agentdesk.item';
@@ -55,6 +57,7 @@ export class ItemPanel implements vscode.Disposable {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private rereadFiles = false;
   private reading: Promise<void> | undefined;
+  private readonly drops: ItemDropReceiver;
 
   static create(itemId: string, o: ItemPanelOptions): ItemPanel {
     const root = vscode.Uri.joinPath(o.extension.extensionUri, ...WEBVIEW_DIR);
@@ -84,9 +87,14 @@ export class ItemPanel implements vscode.Disposable {
     private readonly o: ItemPanelOptions,
   ) {
     panel.iconPath = new vscode.ThemeIcon('note');
+    this.drops = new ItemDropReceiver({ itemId, actions: o.actions, post: (m) => this.post(m), log: o.log });
     this.disposables.push(
       panel.webview.onDidReceiveMessage((raw: unknown) => this.receive(raw)),
       panel.onDidDispose(() => this.dispose()),
+      // Hidden: the webview is torn down (no retained context), so its transfers can't finish.
+      panel.onDidChangeViewState(() => {
+        if (!panel.visible) this.drops.abortAll('the panel was hidden');
+      }),
       o.catalog.onDidChange((c) => {
         if (c.reset || c.projects || c.labels) return this.schedule(c.reset);
         if (c.items && [...c.items.added, ...c.items.changed, ...c.items.removed].includes(itemId)) {
@@ -203,6 +211,7 @@ export class ItemPanel implements vscode.Disposable {
   private handle(msg: ItemWebviewToHost): void {
     switch (msg.type) {
       case 'ready':
+        this.drops.abortAll('the panel was reloaded');
         this.ready = true;
         void this.o.catalog.ready().then(() => this.refresh());
         return;
@@ -233,6 +242,21 @@ export class ItemPanel implements vscode.Disposable {
       case 'unpin':
         void this.o.actions.unpin(this.itemId, msg.pin);
         return;
+      case 'dropUris':
+        void this.dropUris(msg.uris);
+        return;
+      case 'dropFiles':
+        void this.drops.files(msg.files);
+        return;
+      case 'dropChunk':
+        this.drops.chunk(msg.transferId, msg.index, msg.data);
+        return;
+      case 'dropEnd':
+        this.drops.end(msg.transferId, msg.count);
+        return;
+      case 'dropAbort':
+        this.drops.abort(msg.transferId);
+        return;
       case 'copyCode':
         void vscode.env.clipboard.writeText(msg.code);
         return;
@@ -246,6 +270,29 @@ export class ItemPanel implements vscode.Disposable {
         );
         return;
     }
+  }
+
+  /** A drop from VS Code's Explorer: copy the `file:` URIs like "Add Files…". */
+  private async dropUris(uris: readonly string[]): Promise<void> {
+    const paths: string[] = [];
+    const other: string[] = [];
+    for (const raw of uris) {
+      let uri: vscode.Uri | undefined;
+      try {
+        uri = vscode.Uri.parse(raw, true);
+      } catch {
+        uri = undefined;
+      }
+      if (uri?.scheme === 'file') paths.push(uri.fsPath);
+      else other.push(raw);
+    }
+    if (other.length) {
+      this.o.log.warn(`Item panel: dropped ${other.join(', ')} not on this machine's disk, skipped`);
+      void vscode.window.showWarningMessage(
+        'AgentDesk: only files on this machine can be dropped; use Add Files… for the others.',
+      );
+    }
+    if (paths.length) await this.o.actions.addPaths(this.itemId, paths);
   }
 
   private async editNotes(): Promise<void> {
@@ -271,6 +318,7 @@ export class ItemPanel implements vscode.Disposable {
     if (this.disposed) return;
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
+    this.drops.dispose();
     for (const d of this.disposables.splice(0)) d.dispose();
     this.panel.dispose();
   }

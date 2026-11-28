@@ -1,7 +1,8 @@
 // Work item detail panel (S-12). The host pushes a whole ItemView; the
 // panel renders one component per section, so later slices append
 // sections or actions without reshaping the rest: S-13 context-file
-// actions and pins (ContextSection, PinsSection: done), S-14 drop zone, S-26 handoff /
+// actions and pins (ContextSection, PinsSection: done), S-14 drop zone
+// (ContextDropZone around the panel: done), S-26 handoff /
 // Continue / files touched (HandoffSection, a new section).
 //
 // Notes and handoff render with the chat's markdown renderer (markdown-it,
@@ -20,6 +21,7 @@ import {
 } from '../../../src/shared/protocol/item';
 import { PostContext } from '../chat/CodeBlock';
 import { Markdown } from '../chat/Markdown';
+import { ContextDropZone } from './ContextDropZone';
 
 export interface ItemAppProps {
   post(message: ItemWebviewToHost): void;
@@ -38,7 +40,9 @@ export function ItemApp({ post }: ItemAppProps) {
         return;
       }
       const msg = parsed.message;
-      setState(msg.type === 'view' ? { kind: 'view', view: msg.view } : { kind: 'gone' });
+      if (msg.type === 'view') setState({ kind: 'view', view: msg.view });
+      else if (msg.type === 'gone') setState({ kind: 'gone' });
+      // drop* messages: ContextDropZone listens for them itself.
     };
     window.addEventListener('message', onMessage);
     post({ type: 'ready' });
@@ -59,20 +63,22 @@ export function ItemApp({ post }: ItemAppProps) {
   const { view } = state;
   return (
     <PostContext.Provider value={codePost}>
-      <div className="item">
-        <ItemHeader view={view} />
-        <NotesSection notes={view.notes} onEdit={() => post({ type: 'editNotes' })} />
-        <BranchSection branch={view.branch} worktree={view.worktree} />
-        <ContextSection
-          files={view.contextFiles}
-          onAdd={() => post({ type: 'addFiles' })}
-          onPin={(name) => post({ type: 'pinContextFile', name })}
-          onUnpin={(pin) => post({ type: 'unpin', pin })}
-        />
-        <PinsSection pins={view.pins} onUnpin={(pin) => post({ type: 'unpin', pin })} />
-        <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
-        <HandoffSection handoff={view.handoff} />
-      </div>
+      <ContextDropZone post={post}>
+        <div className="item">
+          <ItemHeader view={view} />
+          <NotesSection notes={view.notes} onEdit={() => post({ type: 'editNotes' })} />
+          <BranchSection branch={view.branch} worktree={view.worktree} />
+          <ContextSection
+            files={view.contextFiles}
+            onAdd={() => post({ type: 'addFiles' })}
+            onPin={(name) => post({ type: 'pinContextFile', name })}
+            onUnpin={(pin) => post({ type: 'unpin', pin })}
+          />
+          <PinsSection pins={view.pins} onUnpin={(pin) => post({ type: 'unpin', pin })} />
+          <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
+          <HandoffSection handoff={view.handoff} />
+        </div>
+      </ContextDropZone>
     </PostContext.Provider>
   );
 }

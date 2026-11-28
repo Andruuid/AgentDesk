@@ -224,3 +224,38 @@ button.pin-toggle:hover {
 .pin-missing .row-side {
   color: var(--vscode-errorForeground);
 }
+
+/* Drop zone (S-14): the whole panel; hint while a drag hovers. */
+.drop-zone {
+  min-height: 100vh;
+}
+
+.drop-hint {
+  position: fixed;
+  inset: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  border: 2px solid var(--vscode-focusBorder);
+  border-radius: 6px;
+  background: var(--vscode-editor-background);
+  opacity: 0.92;
+}
+
+.drop-hint span {
+  color: var(--vscode-descriptionForeground);
+}
+
+.drop-progress {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  padding: 4px 10px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-foreground);
+}
