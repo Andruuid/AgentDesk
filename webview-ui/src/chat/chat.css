@@ -85,6 +85,15 @@ body {
   color: var(--vscode-errorForeground);
 }
 
+.msg-notice.msg-warning {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.chat-status {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
 .chat-input {
   display: flex;
   gap: 8px;

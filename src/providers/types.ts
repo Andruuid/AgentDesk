@@ -46,6 +46,8 @@ export type AgentEvent =
   | { type: 'usage'; inputTokens?: number; outputTokens?: number; costUsd?: number; premiumRequests?: number }
   /** Transient, never persisted. */
   | { type: 'status'; text: string }
+  /** A line for the transcript (S-19), e.g. "older turns were left out". Persisted as a `notice` turn. */
+  | { type: 'notice'; level: 'info' | 'warning' | 'error'; text: string; code?: string }
   | { type: 'done'; reason: 'completed' | 'aborted' | 'maxTurns'; text?: string }
   | { type: 'error'; code: AgentErrorCode; message: string; retryable: boolean };
 
@@ -75,11 +77,28 @@ export interface AgentSession {
   dispose(): Promise<void>;
 }
 
+/** One earlier message handed to a provider on resume (S-19), oldest first. */
+export interface HistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export interface StartSessionOptions {
   cwd: string;
   extraReadDirs: string[];
   systemContext: string;
   model?: string;
+  /**
+   * Earlier turns from the saved transcript (resume, S-19). Providers that
+   * keep no state of their own (vscode.lm) resend them; SDK providers that
+   * resume by their own session id may ignore them.
+   */
+  history?: readonly HistoryTurn[];
+}
+
+export interface AskOptions {
+  model?: string;
+  signal?: AbortSignal;
 }
 
 export interface AgentProvider {
@@ -89,4 +108,9 @@ export interface AgentProvider {
   /** Resolves once the session id is known. */
   startSession(opts: StartSessionOptions): Promise<AgentSession>;
   resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession>;
+  /**
+   * Optional one-shot request outside any session, answered as plain text
+   * (S-19 auto-titles; S-26 wrap-up summaries). Throws when it can't answer.
+   */
+  ask?(prompt: string, opts?: AskOptions): Promise<string>;
 }

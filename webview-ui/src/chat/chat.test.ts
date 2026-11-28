@@ -57,6 +57,39 @@ describe('chatReducer', () => {
   });
 });
 
+describe('chatReducer: saved sessions (S-19)', () => {
+  it('init shows the saved turns, title and read-only mode; title updates the header', () => {
+    let s = chatReducer(initialChatState, {
+      type: 'init',
+      sessionId: 's1',
+      providerLabel: 'Echo',
+      title: 'Discount rules',
+      readOnly: true,
+      history: [
+        { role: 'user', text: 'q' },
+        { role: 'assistant', text: 'a' },
+        { role: 'notice', text: 'Stopped.', level: 'info' },
+      ],
+    });
+    expect(s.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'q'],
+      ['assistant', 'a'],
+      ['notice', 'Stopped.'],
+    ]);
+    expect(s.readOnly).toBe(true);
+    s = chatReducer(s, { type: 'title', title: 'Renamed' });
+    expect(s.title).toBe('Renamed');
+  });
+
+  it('renders provider notices from the stream', () => {
+    const s = chatReducer(initialChatState, {
+      type: 'stream',
+      events: [{ type: 'notice', level: 'warning', text: 'Older turns were left out.', code: 'historyTrimmed' }],
+    });
+    expect(s.messages.at(-1)).toMatchObject({ role: 'notice', level: 'warning' });
+  });
+});
+
 describe('chat.css', () => {
   it('takes every color from --vscode-* variables', () => {
     const css = readFileSync(join(process.cwd(), 'webview-ui/src/chat/chat.css'), 'utf8').replace(

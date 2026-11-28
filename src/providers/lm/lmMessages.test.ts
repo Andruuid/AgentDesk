@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '../types';
-import { type ChatTurn, NO_MODEL_MESSAGE, mapLmError, toLmMessages } from './lmMessages';
+import { type ChatTurn, NO_MODEL_MESSAGE, estimateTokens, firstKeptTurn, mapLmError, toLmMessages } from './lmMessages';
 import { type LmModelPort, type LmPort, LmSession } from './lmSession';
 
 const factory = {
@@ -137,5 +137,59 @@ describe('LmSession', () => {
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'auth' });
     expect(s.status).toBe('error');
     expect(s.turns).toEqual([]);
+  });
+});
+
+describe('history over the model limit (S-19)', () => {
+  const turns = (n: number): ChatTurn[] =>
+    Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `t${i}` }) as ChatTurn);
+
+  it('firstKeptTurn drops the oldest turns and never starts on an assistant turn', () => {
+    const h = turns(6);
+    expect(firstKeptTurn(h, [10, 10, 10, 10, 10, 10], 60)).toBe(0);
+    expect(firstKeptTurn(h, [10, 10, 10, 10, 10, 10], 45)).toBe(2);
+    expect(firstKeptTurn(h, [50, 1, 1, 1, 1, 1], 10)).toBe(2);
+    expect(firstKeptTurn(h, [10, 10, 10, 10, 10, 100], 50)).toBe(6);
+    expect(estimateTokens('x'.repeat(10))).toBe(3);
+  });
+
+  it('a resumed session sends the saved turns, trimmed to the limit with one notice', async () => {
+    const calls: ChatTurn[][] = [];
+    const model: LmModelPort = {
+      id: 'small-model',
+      maxInputTokens: 100,
+      countTokens: async (text) => text.length, // 1 token per char
+      async *stream(_ctx, history) {
+        calls.push(history.map((t) => ({ ...t })));
+        yield 'ok';
+      },
+    };
+    const saved: ChatTurn[] = [
+      { role: 'user', text: 'u'.repeat(160) },
+      { role: 'assistant', text: 'a'.repeat(160) },
+      { role: 'user', text: 'short q' },
+      { role: 'assistant', text: 'short a' },
+    ];
+    const s = new LmSession('s1', { selectModel: async () => model }, '', undefined, saved);
+    const events = record(s);
+    await s.send('next');
+    expect(calls[0]).toEqual(saved.slice(2));
+    expect(events.find((e) => e.type === 'session')).toMatchObject({ resumed: true });
+    const notices = events.filter((e) => e.type === 'notice');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ level: 'warning', code: 'historyTrimmed' });
+    expect(s.turns).toHaveLength(6); // memory (and the transcript) keep everything
+    await s.send('again');
+    expect(events.filter((e) => e.type === 'notice')).toHaveLength(1); // same cut: no repeat
+  });
+
+  it('without a known limit everything is sent', async () => {
+    const { port, calls } = fakePort();
+    const s = new LmSession('s1', port, '', undefined, [
+      { role: 'user', text: 'q' },
+      { role: 'assistant', text: 'a' },
+    ]);
+    await s.send('n');
+    expect(calls[0]?.history).toHaveLength(2);
   });
 });

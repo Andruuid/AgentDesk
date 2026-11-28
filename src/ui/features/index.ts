@@ -12,12 +12,14 @@ import { SharedLock } from '../../core/vault/sharedLock';
 import { resolveVaultPath } from '../../core/vault/vaultReader';
 import { WriteLock } from '../../core/vault/writeLock';
 import { ActiveItem, type ActiveItemService } from '../activeItem';
+import { OpenSessions } from '../chat/openSessions';
 import { AgentDeskTree } from '../tree/agentDeskTree';
 import { chatFeature } from './chat';
 import { inboxFeature } from './inbox';
 import { itemsFeature } from './items';
 import { labelsFeature } from './labels';
 import { projectsFeature } from './projects';
+import { sessionsFeature } from './sessions';
 import { statusBarFeature } from './statusBar';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
@@ -54,6 +56,8 @@ export interface FeatureContext {
    * refreshes on every `catalog.onDidChange`.
    */
   readonly catalog: Catalog;
+  /** Chat sessions open in a panel in this window (S-19). */
+  readonly openSessions: OpenSessions;
   /**
    * Active work item of this workspace (S-09), persisted in workspaceState.
    * `get()` + `onDidChange` for consumers (S-20 default item), `set()` for
@@ -76,6 +80,7 @@ const FEATURES: readonly Feature[] = [
   chatFeature,
   itemsFeature,
   vaultFolderFeature,
+  sessionsFeature,
   labelsFeature,
   statusBarFeature,
 ];
@@ -127,6 +132,7 @@ export async function activateFeatures(extension: vscode.ExtensionContext): Prom
       tree.refresh();
     },
     catalog,
+    openSessions: new OpenSessions(),
     activeItem,
   };
 

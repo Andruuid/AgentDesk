@@ -2,12 +2,33 @@
 // the message constructors are injected (`LmMessageFactory`), so this is
 // unit-tested in Node; lmProvider.ts passes vscode.LanguageModelChatMessage.
 
-import type { AgentErrorCode } from '../types';
+import type { AgentErrorCode, HistoryTurn } from '../types';
 
-/** One earlier exchange part kept in session memory. */
-export interface ChatTurn {
-  role: 'user' | 'assistant';
-  text: string;
+/** One earlier exchange part kept in session memory (= a resumed HistoryTurn). */
+export type ChatTurn = HistoryTurn;
+
+/** Rough token count when the model can't count: ~4 characters per token. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+/** Share of `maxInputTokens` the request may use; the rest is left for overhead and the reply's framing. */
+export const INPUT_BUDGET_SHARE = 0.9;
+
+/**
+ * Index of the first history turn to send so that the kept turns fit in
+ * `budget` tokens (`sizes[i]` = tokens of `history[i]`). Drops the oldest
+ * turns first and never starts on an assistant turn. Returns
+ * `history.length` when nothing fits.
+ */
+export function firstKeptTurn(history: readonly ChatTurn[], sizes: readonly number[], budget: number): number {
+  let total = sizes.reduce((a, b) => a + b, 0);
+  let start = 0;
+  while (start < history.length && (total > budget || history[start]!.role === 'assistant')) {
+    total -= sizes[start]!;
+    start++;
+  }
+  return start;
 }
 
 export interface LmMessageFactory<M> {

@@ -1,0 +1,48 @@
+import * as vscode from 'vscode';
+import type { SessionEntry } from '../../../core/vault/sessionRepo';
+import type { AgentDeskNode } from '../agentDeskTree';
+
+/** Command a click on a session runs; registered by the chat feature. */
+export const OPEN_SESSION_COMMAND = 'agentdesk.openSession';
+
+/**
+ * A saved session under its work item or the Inbox, from the catalog
+ * (front-matter only, S-19). Clicking opens it. S-21 adds live status.
+ */
+export class SessionNode implements AgentDeskNode {
+  static readonly kind = 'session';
+  readonly kind = SessionNode.kind;
+
+  constructor(readonly entry: SessionEntry) {}
+
+  toTreeItem(): vscode.TreeItem {
+    const { entry } = this;
+    const item = new vscode.TreeItem(entry.title, vscode.TreeItemCollapsibleState.None);
+    item.id = `session:${entry.file.toLowerCase()}`;
+    item.command = { command: OPEN_SESSION_COMMAND, title: 'Open Session', arguments: [entry.file] };
+    if (entry.warning) {
+      item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('problemsWarningIcon.foreground'));
+      item.tooltip = `${entry.file}\n${entry.warning}`;
+      item.contextValue = 'session.invalid';
+      return item;
+    }
+    item.description = formatDate(entry.created);
+    item.iconPath = new vscode.ThemeIcon(entry.status === 'error' ? 'comment-unresolved' : 'comment-discussion');
+    item.tooltip = [
+      entry.title,
+      `${entry.provider ?? 'unknown provider'}${entry.model ? ` · ${entry.model}` : ''}`,
+      entry.file,
+    ]
+      .concat(entry.summary ? [entry.summary] : [])
+      .join('\n');
+    item.contextValue = 'session';
+    return item;
+  }
+}
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}

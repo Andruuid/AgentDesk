@@ -32,6 +32,27 @@ describe('chat protocol: webview → extension', () => {
 });
 
 describe('chat protocol: extension → webview', () => {
+  it('accepts init with saved history, title updates and notice events (S-19)', () => {
+    expect(
+      parseHostMessage({
+        type: 'init',
+        sessionId: 's1',
+        providerLabel: 'Echo',
+        title: 'T',
+        readOnly: false,
+        history: [{ role: 'notice', text: 'x', level: 'warning' }],
+      }).ok,
+    ).toBe(true);
+    expect(parseHostMessage({ type: 'title', title: 'New' }).ok).toBe(true);
+    expect(
+      parseHostMessage({ type: 'stream', events: [{ type: 'notice', level: 'warning', text: 'trimmed' }] }).ok,
+    ).toBe(true);
+    expect(
+      parseHostMessage({ type: 'init', sessionId: 's1', providerLabel: 'E', history: [{ role: 'x', text: '' }] }).ok,
+    ).toBe(false);
+    expect(isStreamEvent({ type: 'notice', level: 'info', text: 'n' })).toBe(true);
+  });
+
   it('accepts a stream batch', () => {
     const r = parseHostMessage({
       type: 'stream',
