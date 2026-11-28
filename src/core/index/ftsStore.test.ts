@@ -32,7 +32,8 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-const search = (store: FtsStore, q: string) => searchAll(store, undefined, q, { now: Date.parse('2026-11-28T00:00:00Z') });
+const search = (store: FtsStore, q: string) =>
+  searchAll(store, undefined, q, { now: Date.parse('2026-11-28T00:00:00Z') });
 
 function add(store: FtsStore, id: string, title: string, updated: string, turns: Turn[]): string {
   const file = path.join(dir, 'vault', `${id}.md`);
@@ -128,9 +129,9 @@ describe('FtsStore', () => {
     expect(search(store, 'delta')).toHaveLength(1);
   });
 
-  it('resets a v1 (S-31) or newer-schema index in place and reports it as fresh (AC5)', async () => {
+  it('resets a v1 (S-31), v2 (S-32) or newer-schema index in place and reports it as fresh (AC5)', async () => {
     await fs.mkdir(path.dirname(dbFile), { recursive: true });
-    for (const version of [1, SCHEMA_VERSION + 1]) {
+    for (const version of [1, 2, SCHEMA_VERSION + 1]) {
       const raw = new DatabaseSync(dbFile);
       raw.exec(`CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY); PRAGMA user_version = ${version};`);
       raw.close();
@@ -162,5 +163,39 @@ describe('FtsStore', () => {
     expect(store.count()).toBe(0);
     expect(store.isComplete()).toBe(false);
     expect(search(store, 'zeta')).toEqual([]);
+  });
+
+  it('keeps the PDF cache across reset, per stamp, and moves it with a rename (S-33)', () => {
+    const store = openStore();
+    const pdf = path.join(dir, 'vault', 'spec.pdf');
+    const stamp = { mtime: 1_000, size: 42 };
+    store.putPdfText(pdf, stamp, { status: 'text', pages: 2, text: 'minimum order value' });
+    expect(store.cachedPdfText(pdf.toUpperCase(), stamp)).toEqual({
+      status: 'text',
+      pages: 2,
+      text: 'minimum order value',
+    });
+    expect(store.cachedPdfText(pdf, { mtime: 1_001, size: 42 })).toBeUndefined();
+    store.reset();
+    expect(store.cachedPdfText(pdf, stamp)?.text).toBe('minimum order value');
+    store.upsert(
+      {
+        kind: 'context',
+        file: pdf,
+        itemId: 'p/i',
+        name: 'spec.pdf',
+        textKind: 'pdf',
+        updated: '',
+        archived: false,
+        rows: [],
+      },
+      stamp,
+    );
+    const moved = path.join(dir, 'vault', 'archive', 'spec.pdf');
+    store.rename(store.manifest()[0]!.key, moved, true);
+    expect(store.cachedPdfText(pdf, stamp)).toBeUndefined();
+    expect(store.cachedPdfText(moved, stamp)?.status).toBe('text');
+    store.remove(moved);
+    expect(store.pdfCacheSize()).toBe(0);
   });
 });

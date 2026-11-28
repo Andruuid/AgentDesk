@@ -597,6 +597,7 @@
   "dependencies": {
     "@microsoft/copilot-sdk": "2.0.4",
     "minisearch": "^7.2.0",
+    "pdfjs-dist": "6.5.438",
     "yaml": "^2.9.1",
     "zod": "^4.1.1"
   },
