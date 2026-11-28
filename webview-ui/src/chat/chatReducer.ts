@@ -12,11 +12,13 @@
 // (`attachments`, shown as chips); `mentionResults` holds the latest
 // suggestions for the mention popup (MentionInput matches its requestId).
 // Provider switch (`providers`), favourites in `models`, reasoning effort
-// (`effort`; `effortPicked` shows a slider move at once).
+// (`effort`; `effortPicked` shows a slider move at once). `context`: the
+// header's context-window meter (latest figures win).
 
 import type {
   BillingView,
   ChatHeaderInfo,
+  ContextCategoryView,
   EffortChoice,
   HistoryItem,
   MentionItem,
@@ -109,6 +111,14 @@ export interface ChatState {
   effort?: EffortState;
   /** The session's folder and git branch, above the message box; undefined = not shown. */
   workspace?: WorkspaceState;
+  /** Context-window meter in the header; undefined = no figures yet (hidden). */
+  context?: ContextState;
+}
+
+export interface ContextState {
+  usedTokens: number;
+  limitTokens: number;
+  categories?: ContextCategoryView[];
 }
 
 export interface WorkspaceState {
@@ -172,7 +182,8 @@ export type ChatAction =
   | { type: 'vaultCopy'; notice: VaultCopyView }
   | ({ type: 'mentionResults' } & MentionResults)
   | { type: 'wrapUp'; available: boolean; running: boolean }
-  | ({ type: 'workspace' } & WorkspaceState);
+  | ({ type: 'workspace' } & WorkspaceState)
+  | ({ type: 'context' } & ContextState);
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -251,6 +262,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'workspace': {
       const { type: _type, ...workspace } = action;
       return { ...state, workspace };
+    }
+    case 'context': {
+      const { type: _type, ...context } = action;
+      return { ...state, context };
     }
     case 'mentionResults': {
       const { type: _type, ...results } = action;

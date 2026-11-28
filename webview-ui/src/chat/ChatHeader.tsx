@@ -2,10 +2,13 @@
 // session's title, nothing else. Model, effort, the folder and the branch
 // sit with the message box (Composer.tsx); provider and billing are
 // settings, not shown here. Wrap Up and Mark Done are in the panel's title
-// bar. The work item is the header's tooltip.
+// bar. The work item is the header's tooltip. The context-window meter
+// (ContextMeter.tsx) sits on the right once the provider reported figures.
 
 import { useEffect, useState } from 'react';
 import type { ChatHeaderInfo } from '../../../src/shared/protocol/chat';
+import type { ContextState } from './chatReducer';
+import { ContextMeter } from './ContextMeter';
 
 type ThemeKind = 'light' | 'dark' | 'highContrast' | 'highContrastLight';
 
@@ -33,6 +36,8 @@ export interface ChatHeaderProps {
   header: ChatHeaderInfo;
   status: 'idle' | 'running' | 'error';
   readOnly: boolean;
+  /** Context-window figures; undefined = no meter. */
+  context?: ContextState;
 }
 
 /** "SHOP-482 Checkout discount codes · Implementation", for the tooltip. */
@@ -58,6 +63,7 @@ export function ChatHeader(p: ChatHeaderProps) {
       </div>
       {p.status === 'error' && <span className="chat-status chat-status-error">Error</span>}
       {p.readOnly && <span className="chat-status">Read-only</span>}
+      {p.context && <ContextMeter context={p.context} />}
     </header>
   );
 }

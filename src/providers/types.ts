@@ -67,12 +67,25 @@ export type AgentEvent =
       diff?: string;
     }
   | { type: 'usage'; inputTokens?: number; outputTokens?: number; costUsd?: number; premiumRequests?: number }
+  /**
+   * How full the model's context window is (chat header meter). Latest value
+   * wins; `categories` as the provider reports them (free space and buffer
+   * rows included), zero-token rows left out. Not a transcript turn.
+   */
+  | { type: 'context'; usedTokens: number; limitTokens: number; categories?: ContextCategory[] }
   /** Transient, never persisted. */
   | { type: 'status'; text: string }
   /** A line for the transcript (S-19), e.g. "older turns were left out". Persisted as a `notice` turn. */
   | { type: 'notice'; level: 'info' | 'warning' | 'error'; text: string; code?: string }
   | { type: 'done'; reason: 'completed' | 'aborted' | 'maxTurns'; text?: string }
   | { type: 'error'; code: AgentErrorCode; message: string; retryable: boolean };
+
+/** One row of a `context` event's breakdown. `id` is the provider's (e.g. `system_prompt`, `free_space`). */
+export interface ContextCategory {
+  id: string;
+  name: string;
+  tokens: number;
+}
 
 export type AgentEventType = AgentEvent['type'];
 

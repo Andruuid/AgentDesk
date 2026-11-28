@@ -70,6 +70,20 @@ export class SessionPersistence implements ChatModule {
     }
   }
 
+  /**
+   * Writes the file once more after the pending turn-end save, for
+   * front-matter that changed after the turn ended (context meter). Nothing
+   * before the first save.
+   */
+  saveAfterTurn(): void {
+    this.pendingTurnEnd = this.pendingTurnEnd
+      .then(() => (this.writer.file ? this.save(false) : false))
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+  }
+
   /** Resolves once every turn-end save started so far, and the title request, have finished. */
   async whenSaved(): Promise<void> {
     await this.pendingTurnEnd;

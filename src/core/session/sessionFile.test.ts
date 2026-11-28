@@ -206,6 +206,17 @@ describe('session file format v1', () => {
     expect(parsed.extra).toEqual({});
     expect(parseSessionFile(serializeSessionFile(doc([]))).meta!.effort).toBeUndefined();
   });
+
+  it('round-trips the context figures; a broken value reads as none', () => {
+    const d = doc([], { context: { used: 45_200, limit: 200_000 } });
+    const parsed = parseSessionFile(serializeSessionFile(d)).meta!;
+    expect(parsed.context).toEqual({ used: 45_200, limit: 200_000 });
+    expect(parsed.extra).toEqual({});
+    const broken = serializeSessionFile(doc([])).replace(/^summary: null$/m, 'summary: null\ncontext: lots');
+    const head = parseSessionFile(broken);
+    expect(head.problems).toEqual([]);
+    expect(head.meta!.context).toBeUndefined();
+  });
 });
 
 describe('billing (S-37)', () => {

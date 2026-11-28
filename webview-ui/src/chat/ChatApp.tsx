@@ -71,7 +71,13 @@ export function ChatApp({ post }: ChatAppProps) {
   return (
     <PostContext.Provider value={post}>
       <div className="chat">
-        <ChatHeader title={state.title} header={state.header} status={state.status} readOnly={state.readOnly} />
+        <ChatHeader
+          title={state.title}
+          header={state.header}
+          status={state.status}
+          readOnly={state.readOnly}
+          context={state.context}
+        />
         <main className="chat-messages" aria-live="polite" ref={listRef}>
           {state.messages.length === 0 && !state.readOnly && <p className="chat-empty">Send a message to start.</p>}
           {state.messages.map((m) => (

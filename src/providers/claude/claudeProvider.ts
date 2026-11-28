@@ -66,7 +66,7 @@ import type {
   StartSessionOptions,
 } from '../types';
 import { CLAUDE_QUIET_ENV, checkClaudeCli, type AvailabilityDeps, type ClaudeCliStatus } from './availability';
-import { ClaudeEventMapper, type ClaudeSdkMessage } from './claudeEventMapper';
+import { ClaudeEventMapper, contextFromResult, contextFromUsage, type ClaudeSdkMessage } from './claudeEventMapper';
 import {
   ClaudeModelCatalog,
   DEFAULT_MODEL,
@@ -402,6 +402,8 @@ export class ClaudeCodeSession implements AgentSession {
   private abortTimer: NodeJS.Timeout | undefined;
   private stderr: string[] = [];
   private disposed = false;
+  /** The model `system/init` reported (key into a result's `modelUsage`). */
+  private initModel: string | undefined;
 
   constructor(private readonly s: SessionInit) {
     this.sessionId = s.sessionId;
@@ -681,6 +683,7 @@ export class ClaudeCodeSession implements AgentSession {
       this.s.log?.info(
         `Claude Code session ${this.sessionId}: ${String(m.model)} via CLI ${String(m.claude_code_version)}.`,
       );
+      if (typeof m.model === 'string') this.initModel = m.model;
     }
     const events = this.mapper.map(m);
     const error = events.find((e): e is Extract<AgentEvent, { type: 'error' }> => e.type === 'error');
@@ -689,6 +692,26 @@ export class ClaudeCodeSession implements AgentSession {
     // over: close it now, so a message sent meanwhile starts a new query.
     if (error || events.some((e) => e.type === 'done' && e.reason === 'aborted')) this.closeQuery();
     this.fireAll(events);
+    if (m.type === 'result') void this.reportContext(live, m);
+  }
+
+  /**
+   * Chat header meter: after a `result`, the live query's `getContextUsage()`
+   * (with its breakdown); when the query is over or the call fails, the
+   * result's own usage and `modelUsage[model].contextWindow`.
+   */
+  private async reportContext(live: Live, m: ClaudeSdkMessage): Promise<void> {
+    let e: AgentEvent | undefined;
+    const getContextUsage = this.live === live ? live.query.getContextUsage?.bind(live.query) : undefined;
+    if (getContextUsage) {
+      try {
+        e = contextFromUsage(await getContextUsage({ detail: 'summary' }));
+      } catch (err) {
+        this.s.log?.info(`Claude Code session ${this.sessionId}: no context usage (${errText(err)}).`);
+      }
+    }
+    e ??= contextFromResult(m, this.initModel);
+    if (e && !this.disposed) this.emitter.fire(e);
   }
 
   /**
