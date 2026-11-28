@@ -7,13 +7,26 @@ export interface FilterBarProps {
   /** Cards shown / cards on the board (Done included). */
   shown: number;
   total: number;
+  /** S-16: the search index could not be asked; only metadata matched. */
+  notReady?: boolean;
   onChange(filter: BoardFilter): void;
 }
 
-/** Project, label, provider, free text and "Show Done" (S-11). S-16 swaps the text box for index search. */
-export const FilterBar = memo(function FilterBar({ filter, options, shown, total, onChange }: FilterBarProps) {
-  const set = (patch: Pick<BoardFilter, 'text'> | Pick<BoardFilter, 'showDone'>): void =>
-    onChange({ ...filter, ...patch });
+/**
+ * Project, label, provider, search box and "Show Done" (S-11). S-16: the box takes the
+ * full search syntax (answered by the host from catalog and index) and "Show archived".
+ */
+export const FilterBar = memo(function FilterBar({
+  filter,
+  options,
+  shown,
+  total,
+  notReady,
+  onChange,
+}: FilterBarProps) {
+  const set = (
+    patch: Pick<BoardFilter, 'text'> | Pick<BoardFilter, 'showDone'> | Pick<BoardFilter, 'showArchived'>,
+  ): void => onChange({ ...filter, ...patch });
   // Empty selections are absent, not "".
   const select = (key: 'project' | 'label' | 'provider', value: string): void => {
     const next: BoardFilter = { ...filter };
@@ -49,8 +62,8 @@ export const FilterBar = memo(function FilterBar({ filter, options, shown, total
       </select>
       <input
         type="search"
-        aria-label="Filter text"
-        placeholder="Filter by title, key, label, branch"
+        aria-label="Search"
+        placeholder="Search: text, SHOP-482, label:, phase:, project:, provider:"
         value={filter.text}
         maxLength={500}
         onChange={(e) => set({ text: e.target.value })}
@@ -59,11 +72,30 @@ export const FilterBar = memo(function FilterBar({ filter, options, shown, total
         <input type="checkbox" checked={filter.showDone} onChange={(e) => set({ showDone: e.target.checked })} />
         Show Done
       </label>
+      <label className="filter-archived">
+        <input
+          type="checkbox"
+          checked={filter.showArchived === true}
+          onChange={(e) => set({ showArchived: e.target.checked })}
+        />
+        Show archived
+      </label>
+      {notReady && (
+        <span className="filter-hint" title="Only titles, keys, labels and other metadata were searched.">
+          Index not ready
+        </span>
+      )}
       {isFilterActive(filter) && (
         <button
           type="button"
           className="secondary"
-          onClick={() => onChange({ ...EMPTY_FILTER, showDone: filter.showDone })}
+          onClick={() =>
+            onChange({
+              ...EMPTY_FILTER,
+              showDone: filter.showDone,
+              ...(filter.showArchived ? { showArchived: true } : {}),
+            })
+          }
         >
           Clear
         </button>

@@ -11,6 +11,12 @@
 //   matcher backed by the search index; keep `filterColumns`' signature.
 // Cards of the Done column are hidden unless `showDone` (the column stays a
 // drop target and says how many it hides).
+//
+// S-16: the board passes a TextMatcher backed by the search index (the host
+// answers `search` with the matching item ids, see searchMatcher). Archived
+// cards (`card.archived`, only in the model while `showArchived` is on) show
+// only with `showArchived`, also in the Done column when Done is hidden: the
+// toggle asks for them explicitly, and most archived items are Done.
 
 import { z } from 'zod';
 import type { BoardCard, BoardColumn } from './protocol/board';
@@ -23,6 +29,8 @@ export const boardFilterSchema = z.strictObject({
   provider: value.optional(),
   text: z.string().max(500),
   showDone: z.boolean(),
+  /** S-16: show archived items, greyed, in their last column. Absent in filters stored before S-16. */
+  showArchived: z.boolean().optional(),
 });
 export type BoardFilter = z.infer<typeof boardFilterSchema>;
 
@@ -48,12 +56,18 @@ export const matchCardText: TextMatcher = (card, text) => {
     .every((term) => hay.includes(term));
 };
 
+/** A matcher that keeps the cards whose id is in `itemIds` (the host's search result). */
+export function searchMatcher(itemIds: ReadonlySet<string>): TextMatcher {
+  return (card) => itemIds.has(card.id);
+}
+
 export interface FilteredColumn extends BoardColumn {
   /** Cards of a Done column hidden by `showDone: false` (before the other filters). */
   readonly hiddenDone: number;
 }
 
 export function cardMatches(card: BoardCard, filter: BoardFilter, matchText: TextMatcher = matchCardText): boolean {
+  if (card.archived && !filter.showArchived) return false;
   if (filter.project && card.projectSlug !== filter.project) return false;
   if (filter.label) {
     const label = filter.label.toLowerCase();
@@ -71,7 +85,12 @@ export function filterColumns(
   matchText: TextMatcher = matchCardText,
 ): FilteredColumn[] {
   return columns.map((column) => {
-    if (column.done && !filter.showDone) return { ...column, cards: [], hiddenDone: column.cards.length };
+    if (column.done && !filter.showDone) {
+      const archived = filter.showArchived
+        ? column.cards.filter((c) => c.archived && cardMatches(c, filter, matchText))
+        : [];
+      return { ...column, cards: archived, hiddenDone: column.cards.filter((c) => !c.archived).length };
+    }
     const cards = column.cards.filter((c) => cardMatches(c, filter, matchText));
     return { ...column, cards: cards.length === column.cards.length ? column.cards : cards, hiddenDone: 0 };
   });

@@ -10,9 +10,18 @@
 // well within 1 s). The filter is applied in the webview; the host persists
 // it in workspaceState (FILTER_STATE_KEY, per workspace, survives closing the
 // panel and restarts) and sends it after `ready`.
+//
+// S-16: `search` runs the box's query (full filter syntax) through
+// searchBoard (catalog metadata, plus the index's full-text hits for free
+// text) and answers with the matching item ids; a catalog change re-runs the
+// last search. The
+// filter's `showArchived` decides whether archived items are in the model;
+// `restore` runs RESTORE_COMMAND with the item id.
 
 import * as vscode from 'vscode';
 import { buildBoardModel, phaseForColumn } from '../../core/board/boardModel';
+import { searchBoard } from '../../core/board/boardSearch';
+import type { SearchService } from '../../core/index/searchService';
 import type { Phase } from '../../core/model/phases';
 import type { ColorTheme } from '../../core/model/projectColors';
 import { setItemPhase } from '../../core/vault/itemRepo';
@@ -32,6 +41,7 @@ export const BOARD_VIEW_TYPE = 'agentdesk.board';
 const WEBVIEW_DIR = ['dist', 'webview'];
 export const FILTER_STATE_KEY = 'agentdesk.board.filter';
 const LIVE_REFRESH_MS = 100;
+const RESEARCH_MS = 300;
 
 export interface BoardPanelOptions {
   extension: vscode.ExtensionContext;
@@ -46,6 +56,10 @@ export interface BoardPanelOptions {
   itemChanged(file: string): Promise<void>;
   /** Card click: opens the detail panel (S-12). */
   openItem?(itemId: string): void;
+  /** S-16: the search box's index (`ctx.search`). Without it only metadata matches. */
+  search?: Pick<SearchService, 'available' | 'search'>;
+  /** S-16: Restore on an archived card. */
+  restore?(itemId: string): void;
 }
 
 export class BoardPanel implements vscode.Disposable {
@@ -54,6 +68,10 @@ export class BoardPanel implements vscode.Disposable {
   private ready = false;
   private disposed = false;
   private liveTimer: ReturnType<typeof setTimeout> | undefined;
+  private showArchived = false;
+  private lastSearch: { requestId: number; query: string } | undefined;
+  private searchSeq = 0;
+  private searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   static create(o: BoardPanelOptions): BoardPanel {
     const root = vscode.Uri.joinPath(o.extension.extensionUri, ...WEBVIEW_DIR);
@@ -80,7 +98,10 @@ export class BoardPanel implements vscode.Disposable {
       panel.onDidDispose(() => this.dispose()),
       // Rule 3: catalog events only, no file reads.
       o.catalog.onDidChange((c) => {
-        if (c.items || c.projects || c.labels || c.sessions || c.reset) this.refresh();
+        if (c.items || c.projects || c.archivedProjects || c.labels || c.sessions || c.reset) {
+          this.refresh();
+          this.scheduleSearch();
+        }
       }),
       o.liveStatus.onDidChange(() => this.scheduleRefresh()),
       vscode.window.onDidChangeActiveColorTheme(() => this.refresh()),
@@ -114,7 +135,8 @@ export class BoardPanel implements vscode.Disposable {
     const { model, warnings } = buildBoardModel({
       phases: this.o.phases(),
       items: catalog.allItems(),
-      project: (slug) => catalog.project(slug),
+      includeArchived: this.showArchived,
+      project: (slug) => catalog.project(slug) ?? catalog.archivedProject(slug),
       labels: catalog.labels(),
       sessionsOf: (id) => catalog.sessionsOfItem(id),
       statusOf: (id) => liveStatus.statusOf(id),
@@ -139,21 +161,58 @@ export class BoardPanel implements vscode.Disposable {
 
   private handle(msg: BoardWebviewToHost): void {
     switch (msg.type) {
-      case 'ready':
+      case 'ready': {
         this.ready = true;
-        this.post({ type: 'filter', filter: parseStoredFilter(this.o.extension.workspaceState.get(FILTER_STATE_KEY)) });
+        const filter = parseStoredFilter(this.o.extension.workspaceState.get(FILTER_STATE_KEY));
+        this.showArchived = filter.showArchived === true;
+        this.post({ type: 'filter', filter });
         void this.o.catalog.ready().then(() => this.refresh());
         return;
+      }
       case 'move':
         void this.move(msg.requestId, msg.itemId, msg.columnId);
         return;
       case 'open':
         this.o.openItem?.(msg.itemId);
         return;
-      case 'filter':
+      case 'filter': {
         void this.o.extension.workspaceState.update(FILTER_STATE_KEY, msg.filter);
+        const showArchived = msg.filter.showArchived === true;
+        if (showArchived !== this.showArchived) {
+          this.showArchived = showArchived;
+          this.refresh();
+        }
+        return;
+      }
+      case 'search':
+        this.lastSearch = msg.query.trim() ? { requestId: msg.requestId, query: msg.query } : undefined;
+        if (this.searchTimer) clearTimeout(this.searchTimer);
+        this.searchTimer = undefined;
+        if (this.lastSearch) this.runSearch(this.lastSearch);
+        else this.searchSeq++; // drop answers still in flight
+        return;
+      case 'restore':
+        this.o.restore?.(msg.itemId);
         return;
     }
+  }
+
+  /** Re-runs the last search after catalog changes (coalesced). */
+  private scheduleSearch(): void {
+    if (!this.lastSearch || this.searchTimer || this.disposed) return;
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = undefined;
+      if (this.lastSearch) this.runSearch(this.lastSearch);
+    }, RESEARCH_MS);
+  }
+
+  private runSearch(req: { requestId: number; query: string }): void {
+    const mine = ++this.searchSeq;
+    void searchBoard(this.o.catalog, this.o.search, req.query)
+      .then(({ itemIds, notReady }) => {
+        if (mine === this.searchSeq) this.post({ type: 'searchResult', ...req, itemIds, notReady });
+      })
+      .catch((err: unknown) => this.o.log.error('Board search failed', err));
   }
 
   private async move(requestId: number, itemId: string, columnId: string): Promise<void> {
@@ -190,6 +249,7 @@ export class BoardPanel implements vscode.Disposable {
     if (this.disposed) return;
     this.disposed = true;
     if (this.liveTimer) clearTimeout(this.liveTimer);
+    if (this.searchTimer) clearTimeout(this.searchTimer);
     for (const d of this.disposables.splice(0)) d.dispose();
     this.panel.dispose();
   }

@@ -38,6 +38,8 @@ export const boardCardSchema = z.strictObject({
   live: z.enum(['running', 'needs-input']).optional(),
   /** "Move to <phaseName>?" hint (phaseHint.ts); clicking it sends `move` to `columnId`. */
   suggest: z.strictObject({ columnId: id, phaseName: z.string() }).optional(),
+  /** S-16: an archived item (only with "Show archived"): greyed, not draggable, has Restore. */
+  archived: z.literal(true).optional(),
 });
 export type BoardCard = z.infer<typeof boardCardSchema>;
 
@@ -70,6 +72,13 @@ export const boardWebviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('open'), itemId: id }),
   /** The filter bar changed: the host persists it (workspaceState) for the next open. */
   z.strictObject({ type: z.literal('filter'), filter: boardFilterSchema }),
+  /**
+   * S-16: the search box (debounced in the webview). The host answers with
+   * `searchResult` (same requestId): the ids of the matching work items.
+   */
+  z.strictObject({ type: z.literal('search'), requestId: z.number().int(), query: z.string().max(500) }),
+  /** S-16: Restore on an archived card (`agentdesk.restore` with the item id). */
+  z.strictObject({ type: z.literal('restore'), itemId: id }),
 ]);
 export type BoardWebviewToHost = z.infer<typeof boardWebviewToHostSchema>;
 
@@ -85,6 +94,19 @@ export const boardHostToWebviewSchema = z.discriminatedUnion('type', [
     requestId: z.number().int(),
     ok: z.boolean(),
     error: z.string().optional(),
+  }),
+  /**
+   * S-16: answer to `search` (also re-sent with the same requestId when the
+   * catalog changes). `itemIds`: work items that match directly or through a
+   * session or context file. `notReady`: the index could not be asked, so
+   * only titles, keys, labels and other metadata were matched.
+   */
+  z.strictObject({
+    type: z.literal('searchResult'),
+    requestId: z.number().int(),
+    query: z.string(),
+    itemIds: z.array(id),
+    notReady: z.boolean(),
   }),
 ]);
 export type BoardHostToWebview = z.infer<typeof boardHostToWebviewSchema>;

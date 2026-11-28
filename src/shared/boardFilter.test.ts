@@ -7,6 +7,7 @@ import {
   isFilterActive,
   matchCardText,
   parseStoredFilter,
+  searchMatcher,
 } from './boardFilter';
 import type { BoardCard, BoardColumn } from './protocol/board';
 
@@ -81,6 +82,34 @@ describe('filterColumns', () => {
 
   it('keeps the card array when nothing is filtered out', () => {
     expect(filterColumns(columns, EMPTY_FILTER)[0]!.cards).toBe(columns[0]!.cards);
+  });
+});
+
+describe('S-16: archived cards and search results', () => {
+  const withArchived: BoardColumn[] = [
+    { ...columns[0]!, cards: [...columns[0]!.cards, card('shop/9', { title: 'Old cart', archived: true })] },
+    { ...columns[1]!, cards: [...columns[1]!.cards, card('shop/8', { title: 'Shipped', archived: true })] },
+  ];
+  const shown = (fl: BoardFilter) => filterColumns(withArchived, fl).flatMap((c) => c.cards.map((x) => x.id));
+
+  it('archived cards show only with showArchived, also in a hidden Done column', () => {
+    expect(shown(EMPTY_FILTER)).toEqual(['shop/482', 'web/1', 'shop/7']);
+    expect(shown(f({ showArchived: true }))).toEqual(['shop/482', 'web/1', 'shop/7', 'shop/9', 'shop/8']);
+    expect(filterColumns(withArchived, f({ showArchived: true }))[1]).toMatchObject({ hiddenDone: 1 });
+    expect(shown(f({ showArchived: true, project: 'web' }))).toEqual(['web/1']);
+  });
+
+  it('searchMatcher limits cards to the result set while the other filters still apply', () => {
+    const m = searchMatcher(new Set(['shop/7', 'web/1', 'shop/9']));
+    const res = (fl: BoardFilter) => filterColumns(withArchived, fl, m).flatMap((c) => c.cards.map((x) => x.id));
+    expect(res(f({ text: 'rounding' }))).toEqual(['web/1', 'shop/7']);
+    expect(res(f({ text: 'rounding', showArchived: true, project: 'shop' }))).toEqual(['shop/7', 'shop/9']);
+    expect(res(f({ text: '' }))).toEqual(['shop/482', 'web/1', 'shop/7']);
+  });
+
+  it('older stored filters without showArchived still parse', () => {
+    expect(parseStoredFilter({ text: '', showDone: false })).toEqual({ text: '', showDone: false });
+    expect(parseStoredFilter({ text: '', showDone: false, showArchived: true }).showArchived).toBe(true);
   });
 });
 
