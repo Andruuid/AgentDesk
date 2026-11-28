@@ -199,3 +199,28 @@ button.session-row:focus-visible {
 .live-needs-input {
   background: var(--vscode-charts-orange);
 }
+
+/* S-13: pin toggles and missing pins */
+.item-row .row-main {
+  flex: 1;
+}
+
+button.pin-toggle {
+  flex-shrink: 0;
+  padding: 0 8px;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+}
+
+button.pin-toggle:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.pin-missing .row-main {
+  color: var(--vscode-descriptionForeground);
+  text-decoration: line-through;
+}
+
+.pin-missing .row-side {
+  color: var(--vscode-errorForeground);
+}

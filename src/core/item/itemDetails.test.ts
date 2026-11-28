@@ -139,6 +139,30 @@ describe('buildItemView', () => {
     expect(view).toMatchObject({ projectName: 'shop', warning: 'invalid YAML', labels: [], sessions: [] });
     expect(itemViewSchema.safeParse(view).success).toBe(true);
   });
+
+  it('lists pins with missing ones flagged and marks pinned context files (S-13)', () => {
+    const view = buildItemView({
+      item: entry({ pinned: ['vault:context/Ticket.md', 'repo:shop-api/docs/gone.md'] }),
+      project: undefined,
+      labels: [],
+      sessions: [],
+      files: {
+        ...noFiles,
+        contextFiles: [
+          { name: 'spec.pdf', size: 1 },
+          { name: 'Ticket.md', size: 2 },
+        ],
+      },
+      theme: 'light',
+      missingPins: new Set(['repo:shop-api/docs/gone.md']),
+    });
+    expect(view.contextFiles.map((f) => f.pinned)).toEqual([false, true]);
+    expect(view.pins).toEqual([
+      { pin: 'vault:context/Ticket.md', label: 'context/Ticket.md', missing: false },
+      { pin: 'repo:shop-api/docs/gone.md', label: 'shop-api/docs/gone.md', missing: true },
+    ]);
+    expect(itemViewSchema.safeParse(view).success).toBe(true);
+  });
 });
 
 describe('affectsItemFiles', () => {

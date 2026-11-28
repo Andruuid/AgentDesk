@@ -6,7 +6,7 @@
 // The host pushes a whole ItemView whenever the item, its sessions, its
 // files (item.md body, context/, handoff.md) or the live status change.
 // The view has one field per panel section, so later slices append:
-// S-13 context-file actions and pins, S-14 drop, S-26 handoff / Continue /
+// S-13 context-file actions and pins (done), S-14 drop, S-26 handoff / Continue /
 // files touched.
 
 import { z } from 'zod';
@@ -25,8 +25,23 @@ export const itemContextFileSchema = z.strictObject({
   name: z.string(),
   /** Size in bytes. */
   size: z.number().int().nonnegative(),
+  /** True when `vault:context/<name>` is in the item's `pinned[]` (S-13). */
+  pinned: z.boolean().optional(),
 });
 export type ItemContextFile = z.infer<typeof itemContextFileSchema>;
+
+/** A `pinned[]` entry (S-13): `vault:context/<file>` or `repo:<repo-name>/<path>`. */
+const pin = z.string().min(1).max(4096);
+
+export const itemPinSchema = z.strictObject({
+  /** The entry as stored in `item.md`. */
+  pin,
+  /** Display path without the prefix. */
+  label: z.string(),
+  /** The file does not exist (deleted, repo not in the project, invalid entry). */
+  missing: z.boolean(),
+});
+export type ItemPin = z.infer<typeof itemPinSchema>;
 
 export const itemSessionSchema = z.strictObject({
   file: filePath,
@@ -62,6 +77,8 @@ export const itemViewSchema = z.strictObject({
   worktree: z.string().optional(),
   /** Files directly inside `context/`, sorted by name. */
   contextFiles: z.array(itemContextFileSchema),
+  /** `pinned[]` in pin order, with missing ones flagged (S-13). */
+  pins: z.array(itemPinSchema),
   /** Non-archived sessions, newest first. */
   sessions: z.array(itemSessionSchema),
   /** Markdown of `handoff.md`; absent when there is none ("No handoff yet"). */
@@ -80,6 +97,12 @@ export const itemWebviewToHostSchema = z.discriminatedUnion('type', [
   /** Code block toolbar in the rendered notes (same as chat). */
   z.strictObject({ type: z.literal('copyCode'), code: z.string() }),
   z.strictObject({ type: z.literal('insertCode'), code: z.string() }),
+  /** "Add Files…" (S-13): the host opens a file dialog and copies into `context/`. */
+  z.strictObject({ type: z.literal('addFiles') }),
+  /** Pin a file of `context/` (S-13); the host checks it is listed. */
+  z.strictObject({ type: z.literal('pinContextFile'), name: z.string().min(1).max(500) }),
+  /** Remove an entry from `pinned[]` (S-13). */
+  z.strictObject({ type: z.literal('unpin'), pin }),
 ]);
 export type ItemWebviewToHost = z.infer<typeof itemWebviewToHostSchema>;
 

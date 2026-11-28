@@ -37,6 +37,8 @@ export interface ContextBudgets {
   readonly item: number;
   readonly notes: number;
   readonly contextFiles: number;
+  /** All pinned files together (S-13); later pins are cut first. */
+  readonly pinned: number;
   /** Cap on the whole rendered context. */
   readonly total: number;
 }
@@ -45,6 +47,7 @@ export const DEFAULT_BUDGETS: ContextBudgets = {
   item: 1_000,
   notes: 8_000,
   contextFiles: 2_000,
+  pinned: 16_000,
   total: 32_000,
 };
 
@@ -108,6 +111,60 @@ export function itemContextSections(
     });
   }
   return sections;
+}
+
+/** A pinned file read for the system context (S-13; core/context/pins.ts reads them). */
+export interface PinnedText {
+  /** Display path (`context/ticket.md`, `shop-api/docs/pricing.md`). */
+  readonly label: string;
+  /** Absolute path, named for binary files so the agent can open them itself. */
+  readonly file: string;
+  /** File text; undefined for a binary file. */
+  readonly text: string | undefined;
+  /** True when `text` is only the start of the file. */
+  readonly cut: boolean;
+}
+
+/** Placeholder for a pin that got no room at all. */
+export const PIN_OMITTED_MARKER = '[… omitted: over the pinned-files budget]';
+/** Appended to a pinned file that was only read in part. */
+export const PIN_REST_MARKER = '[… truncated: the rest of the file is not included]';
+
+/**
+ * One section per pinned file, in pin order, sharing `budget` characters.
+ * Pins are filled front to back, so when the total is over budget the later
+ * pins are truncated with a marker (and the ones after that keep only an
+ * omitted marker). Missing pins are not passed in, so they are skipped.
+ */
+export function pinnedSections(pins: readonly PinnedText[], budget: number = DEFAULT_BUDGETS.pinned): ContextSection[] {
+  let left = budget;
+  return pins.map((p, i): ContextSection => {
+    // Keep room for an omitted marker for each pin after this one.
+    const avail = left - (pins.length - i - 1) * PIN_OMITTED_MARKER.length;
+    let body: string;
+    if (p.text === undefined) {
+      body = `(Binary file, not included. It is at ${p.file}.)`;
+    } else {
+      const text = normalize(p.text).replace(/\n+$/, '');
+      const fence = '`'.repeat(Math.max(3, longestRun(text, '`') + 1));
+      const room = avail - fence.length * 2 - 2; // opening and closing fence lines
+      const full = p.cut ? `${text}\n${PIN_REST_MARKER}` : text;
+      body = room < 80 ? PIN_OMITTED_MARKER : `${fence}\n${truncate(full, room).text}\n${fence}`;
+    }
+    if (body.length > avail) body = PIN_OMITTED_MARKER;
+    left = Math.max(0, left - body.length);
+    return { id: `pinned:${p.label}`, heading: `Pinned file: ${p.label}`, body, budget: body.length };
+  });
+}
+
+function longestRun(text: string, ch: string): number {
+  let best = 0;
+  let run = 0;
+  for (const c of text) {
+    run = c === ch ? run + 1 : 0;
+    if (run > best) best = run;
+  }
+  return best;
 }
 
 /** Renders sections as markdown; each is cut to its budget, the result to `total`. */

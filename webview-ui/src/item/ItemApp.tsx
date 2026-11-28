@@ -1,7 +1,7 @@
 // Work item detail panel (S-12). The host pushes a whole ItemView; the
 // panel renders one component per section, so later slices append
 // sections or actions without reshaping the rest: S-13 context-file
-// actions and pins (ContextSection), S-14 drop zone, S-26 handoff /
+// actions and pins (ContextSection, PinsSection: done), S-14 drop zone, S-26 handoff /
 // Continue / files touched (HandoffSection, a new section).
 //
 // Notes and handoff render with the chat's markdown renderer (markdown-it,
@@ -12,6 +12,7 @@ import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import type { WebviewToHost as ChatWebviewToHost } from '../../../src/shared/protocol/chat';
 import {
   type ItemContextFile,
+  type ItemPin,
   type ItemSession,
   type ItemView,
   type ItemWebviewToHost,
@@ -62,7 +63,13 @@ export function ItemApp({ post }: ItemAppProps) {
         <ItemHeader view={view} />
         <NotesSection notes={view.notes} onEdit={() => post({ type: 'editNotes' })} />
         <BranchSection branch={view.branch} worktree={view.worktree} />
-        <ContextSection files={view.contextFiles} />
+        <ContextSection
+          files={view.contextFiles}
+          onAdd={() => post({ type: 'addFiles' })}
+          onPin={(name) => post({ type: 'pinContextFile', name })}
+          onUnpin={(pin) => post({ type: 'unpin', pin })}
+        />
+        <PinsSection pins={view.pins} onUnpin={(pin) => post({ type: 'unpin', pin })} />
         <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
         <HandoffSection handoff={view.handoff} />
       </div>
@@ -150,20 +157,67 @@ function BranchSection({ branch, worktree }: { branch?: string; worktree?: strin
   );
 }
 
-export function ContextSection({ files }: { files: readonly ItemContextFile[] }) {
+export interface ContextSectionProps {
+  files: readonly ItemContextFile[];
+  onAdd(): void;
+  onPin(name: string): void;
+  /** Unpins `vault:context/<name>`. */
+  onUnpin(pin: string): void;
+}
+
+export function ContextSection({ files, onAdd, onPin, onUnpin }: ContextSectionProps) {
   return (
-    <Section title="Context Files">
+    <Section
+      title="Context Files"
+      actions={
+        <button type="button" onClick={onAdd}>
+          Add Files…
+        </button>
+      }
+    >
       {files.length ? (
         <ul className="item-list">
           {files.map((f) => (
             <li key={f.name} className="item-row">
               <span className="row-main">{f.name}</span>
               <span className="row-side">{formatSize(f.size)}</span>
+              <button
+                type="button"
+                className={`pin-toggle${f.pinned ? ' pinned' : ''}`}
+                aria-pressed={f.pinned ?? false}
+                title={f.pinned ? 'Unpin: no longer include in new sessions' : 'Pin: include in every new session'}
+                onClick={() => (f.pinned ? onUnpin(`vault:context/${f.name}`) : onPin(f.name))}
+              >
+                {f.pinned ? 'Unpin' : 'Pin'}
+              </button>
             </li>
           ))}
         </ul>
       ) : (
         <p className="item-none">No context files.</p>
+      )}
+    </Section>
+  );
+}
+
+/** Every pin of the item (context files and repo files), with missing ones marked. */
+export function PinsSection({ pins, onUnpin }: { pins: readonly ItemPin[]; onUnpin(pin: string): void }) {
+  return (
+    <Section title="Pinned">
+      {pins.length ? (
+        <ul className="item-list">
+          {pins.map((p) => (
+            <li key={p.pin} className={`item-row${p.missing ? ' pin-missing' : ''}`} title={p.pin}>
+              <span className="row-main mono">{p.label}</span>
+              {p.missing && <span className="row-side">missing</span>}
+              <button type="button" className="pin-toggle pinned" onClick={() => onUnpin(p.pin)}>
+                Unpin
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="item-none">Nothing pinned. Pinned files are included in every new session of this item.</p>
       )}
     </Section>
   );

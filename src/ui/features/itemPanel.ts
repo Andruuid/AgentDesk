@@ -11,6 +11,7 @@ import { LastEditorTracker } from '../chat/insertAtCursor';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { ItemNode } from '../tree/nodes/itemNode';
 import { ItemPanel } from '../webviews/itemPanel';
+import { contextActions } from './contextFiles';
 import type { Feature } from './index';
 import { pickItem } from './items';
 
@@ -21,6 +22,7 @@ export const itemPanelFeature: Feature = {
   activate(ctx) {
     const panels = new Map<string, ItemPanel>();
     const editors = new LastEditorTracker();
+    const actions = contextActions(ctx);
 
     const open = async (arg?: AgentDeskNode | string): Promise<void> => {
       const itemId =
@@ -41,6 +43,7 @@ export const itemPanelFeature: Feature = {
         catalog: ctx.catalog,
         liveStatus: ctx.liveStatus,
         editors,
+        actions,
       });
       panel.onDidDispose(() => {
         if (panels.get(itemId) === panel) panels.delete(itemId);
