@@ -265,3 +265,35 @@ button.card-hint {
 button.card-hint:hover {
   color: var(--vscode-textLink-activeForeground);
 }
+
+/* S-16: archived cards ("Show archived"): greyed, not draggable, with Restore. */
+.card-archived {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.card-archived .card-body {
+  border-style: dashed;
+}
+
+.card-archived-tag {
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+button.card-restore {
+  margin-top: 4px;
+  padding: 0 6px;
+  font-size: 0.85em;
+}
+
+.filter-archived {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.filter-hint {
+  font-size: 0.85em;
+  color: var(--vscode-editorWarning-foreground);
+}

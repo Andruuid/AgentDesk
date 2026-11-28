@@ -8,10 +8,11 @@ export interface ColumnProps {
   index: number;
   onOpen(itemId: string): void;
   onSuggest(itemId: string, columnId: string): void;
+  onRestore(itemId: string): void;
 }
 
 /** One phase column; a drop target unless it collects unknown phases. */
-export const Column = memo(function Column({ column, index, onOpen, onSuggest }: ColumnProps) {
+export const Column = memo(function Column({ column, index, onOpen, onSuggest, onRestore }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id, disabled: column.unknown });
   return (
     <section
@@ -33,7 +34,14 @@ export const Column = memo(function Column({ column, index, onOpen, onSuggest }:
       )}
       <div className="column-cards">
         {column.cards.map((card) => (
-          <Card key={card.id} card={card} columnId={column.id} onOpen={onOpen} onSuggest={onSuggest} />
+          <Card
+            key={card.id}
+            card={card}
+            columnId={column.id}
+            onOpen={onOpen}
+            onSuggest={onSuggest}
+            onRestore={onRestore}
+          />
         ))}
       </div>
     </section>

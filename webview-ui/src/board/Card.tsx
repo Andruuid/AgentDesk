@@ -8,21 +8,46 @@ export interface CardProps {
   onOpen(itemId: string): void;
   /** The "Move to Review?" hint was clicked. */
   onSuggest(itemId: string, columnId: string): void;
+  /** Restore on an archived card (S-16). */
+  onRestore?(itemId: string): void;
 }
 
-/** A draggable card. The floating copy while dragging is CardView inside DragOverlay. */
-export const Card = memo(function Card({ card, columnId, onOpen, onSuggest }: CardProps) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: card.id, data: { columnId } });
+/**
+ * A draggable card. The floating copy while dragging is CardView inside DragOverlay.
+ * Archived cards (S-16) are greyed, not draggable (dnd-kit drops their listeners) and offer Restore.
+ */
+export const Card = memo(function Card({ card, columnId, onOpen, onSuggest, onRestore }: CardProps) {
+  const archived = card.archived === true;
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: card.id,
+    data: { columnId },
+    disabled: archived,
+  });
   return (
     <div
       ref={setNodeRef}
-      className={`card${isDragging ? ' card-dragging' : ''}`}
+      className={`card${isDragging ? ' card-dragging' : ''}${archived ? ' card-archived' : ''}`}
       data-item-id={card.id}
+      data-archived={archived || undefined}
       {...attributes}
       {...listeners}
       onClick={() => onOpen(card.id)}
     >
       <CardView card={card} onSuggest={onSuggest} />
+      {archived && onRestore && (
+        <button
+          type="button"
+          className="card-restore secondary"
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRestore(card.id);
+          }}
+        >
+          Restore
+        </button>
+      )}
     </div>
   );
 });
@@ -38,6 +63,7 @@ export function CardView({ card, onSuggest }: { card: BoardCard; onSuggest?: Car
       <div className="card-head">
         {card.key && <span className="card-key">{card.key}</span>}
         <span className="card-project">{card.projectName}</span>
+        {card.archived && <span className="card-archived-tag">Archived</span>}
         {card.live && (
           <span
             className={`card-live card-live-${card.live}`}

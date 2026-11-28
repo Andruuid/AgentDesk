@@ -19,6 +19,10 @@
 // non-archived sessions (catalog), the live dot (LiveStatusSource; nothing
 // before S-21) and the "Move to Review?" hint (phaseHint.ts). The Done
 // column (phase id or name "done") is marked so the filter can hide it.
+//
+// S-16: with `includeArchived`, archived items are cards too, in the column
+// of their last `phase` (same rules as live items), flagged `archived: true`
+// (greyed, not draggable, Restore). They come after the live cards of a column.
 
 import type { BoardCard, BoardColumn, BoardLabel, BoardModel } from '../../shared/protocol/board';
 import { findPhase, type Phase } from '../model/phases';
@@ -37,8 +41,10 @@ export const DONE_PHASE = 'done';
 
 export interface BoardInput {
   readonly phases: readonly Phase[];
-  /** `catalog.allItems()`; archived items are skipped here. */
+  /** `catalog.allItems()`; archived items are skipped unless `includeArchived`. */
   readonly items: readonly ItemEntry[];
+  /** S-16 "Show archived": archived items become (non-draggable) cards. Default false. */
+  readonly includeArchived?: boolean;
   readonly project: (slug: string) => Pick<ProjectEntry, 'name' | 'project'> | undefined;
   readonly labels: readonly Label[];
   readonly theme: ColorTheme;
@@ -60,7 +66,7 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
   const unknown = new Map<string, { name: string; items: ItemEntry[] }>();
 
   for (const item of input.items) {
-    if (item.archived) continue;
+    if (item.archived && !input.includeArchived) continue;
     if (!item.item) {
       warnings.push(`Work item "${item.id}" is not on the board: ${item.warning ?? 'invalid front-matter'}`);
       continue;
@@ -90,7 +96,7 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
     ...optional('color', paletteHex(p.color, theme)),
     unknown: false,
     done: p === done,
-    cards: known.get(p)!.sort(compareItems).map(toCard),
+    cards: known.get(p)!.sort(compareCards).map(toCard),
   }));
   for (const [key, group] of [...unknown].sort(([a], [b]) => compareUnknown(a, b))) {
     columns.push({
@@ -98,7 +104,7 @@ export function buildBoardModel(input: BoardInput): BuiltBoard {
       name: group.name,
       unknown: true,
       done: false,
-      cards: group.items.sort(compareItems).map(toCard),
+      cards: group.items.sort(compareCards).map(toCard),
     });
   }
   return { model: { columns }, warnings };
@@ -139,13 +145,19 @@ function cardOf(item: ItemEntry, input: BoardInput): BoardCard {
     sessionCount: sessions.length,
     providers,
     ...optional('live', live),
-    ...optional('suggest', suggest && { columnId: suggest.id, phaseName: suggest.name }),
+    ...optional('suggest', item.archived ? undefined : suggest && { columnId: suggest.id, phaseName: suggest.name }),
+    ...optional('archived', item.archived ? (true as const) : undefined),
   };
 }
 
 function liveOf(statuses: readonly (LiveStatus | undefined)[]): LiveStatus | undefined {
   if (statuses.includes('needs-input')) return 'needs-input';
   return statuses.includes('running') ? 'running' : undefined;
+}
+
+/** Live cards first, then archived ones; each by key, then title. */
+function compareCards(a: ItemEntry, b: ItemEntry): number {
+  return Number(a.archived) - Number(b.archived) || compareItems(a, b);
 }
 
 /** "No phase" (empty key) last, the rest alphabetically. */

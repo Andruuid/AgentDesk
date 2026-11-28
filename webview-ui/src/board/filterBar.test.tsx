@@ -68,7 +68,7 @@ async function choose(label: string, value: string): Promise<void> {
 }
 
 async function type(text: string): Promise<void> {
-  const input = el<HTMLInputElement>('input[aria-label="Filter text"]');
+  const input = el<HTMLInputElement>('input[aria-label="Search"]');
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -116,6 +116,7 @@ describe('board cards and filter bar', () => {
     await choose('Label', 'backend');
     expect(shown()).toEqual(['shop/482']);
     await type('nomatch');
+    await send({ type: 'searchResult', requestId: 1, query: 'nomatch', itemIds: [], notReady: false });
     expect(shown()).toEqual([]);
     expect(posted.at(-1)).toEqual({
       type: 'filter',

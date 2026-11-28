@@ -6,6 +6,9 @@
 //
 // S-11: the filter lives here too. The host sends the persisted one after
 // `ready`; `setFilter` is a local change (BoardApp also posts it to the host).
+//
+// S-16: the latest `searchResult` (older request ids are ignored; the host
+// re-sends the latest one when the catalog changes).
 
 import { type BoardFilter, EMPTY_FILTER } from '../../../src/shared/boardFilter';
 import type { BoardColumn, BoardHostToWebview, BoardModel } from '../../../src/shared/protocol/board';
@@ -16,8 +19,16 @@ export interface PendingMove {
   readonly columnId: string;
 }
 
+export interface SearchState {
+  readonly requestId: number;
+  readonly query: string;
+  readonly itemIds: ReadonlySet<string>;
+  readonly notReady: boolean;
+}
+
 export interface BoardState {
   readonly model: BoardModel | undefined;
+  readonly search?: SearchState;
   readonly pending: readonly PendingMove[];
   readonly error: string | undefined;
   readonly filter: BoardFilter;
@@ -49,6 +60,17 @@ export function boardReducer(state: BoardState, action: BoardAction): BoardState
       };
     case 'dismissError':
       return { ...state, error: undefined };
+    case 'searchResult':
+      if (state.search && action.requestId < state.search.requestId) return state;
+      return {
+        ...state,
+        search: {
+          requestId: action.requestId,
+          query: action.query,
+          itemIds: new Set(action.itemIds),
+          notReady: action.notReady,
+        },
+      };
     case 'filter':
     case 'setFilter':
       return { ...state, filter: action.filter };

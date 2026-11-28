@@ -141,6 +141,33 @@ describe('buildBoardModel', () => {
   });
 });
 
+describe('buildBoardModel: archived items (S-16)', () => {
+  const items = [
+    item('a', { key: 'SHOP-1', title: 'Live', phase: 'Implementation' }),
+    item('z', { key: 'SHOP-0', title: 'Gone', phase: 'Implementation', archived: true, updated: '2020-01-01' }),
+    item('d', { key: 'SHOP-2', title: 'Shipped', phase: 'Done', archived: true }),
+  ];
+  const col = (model: { columns: { id: string; cards: { id: string }[] }[] }, id: string) =>
+    model.columns.find((c) => c.id === id)!.cards;
+
+  it('leaves archived items out unless includeArchived', () => {
+    const { model } = buildBoardModel(input(items));
+    expect(col(model, 'implementation').map((c) => c.id)).toEqual(['shop/a']);
+    expect(col(model, 'done')).toEqual([]);
+  });
+
+  it('with includeArchived puts them in their last phase column, after live cards, flagged archived', () => {
+    const { model, warnings } = buildBoardModel(input(items, { includeArchived: true }));
+    expect(warnings).toEqual([]);
+    const impl = model.columns.find((c) => c.id === 'implementation')!.cards;
+    expect(impl.map((c) => c.id)).toEqual(['shop/a', 'shop/z']);
+    expect(impl[0]).not.toHaveProperty('archived');
+    expect(impl[1]).toMatchObject({ archived: true, title: 'Gone' });
+    expect(impl[1]).not.toHaveProperty('suggest');
+    expect(col(model, 'done').map((c) => c.id)).toEqual(['shop/d']);
+  });
+});
+
 function session(id: string, over: Partial<SessionEntry> = {}): SessionEntry {
   return {
     file: `/v/s/${id}.md`,

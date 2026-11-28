@@ -1,9 +1,11 @@
 // "AgentDesk: Open Board" (S-10): one kanban board panel per window;
 // running the command again reveals it. S-11: filters and live dots
 // (ctx.liveStatus). S-12: a card click opens the detail panel (OPEN_ITEM_COMMAND).
+// S-16: the search box uses ctx.search; Restore on archived cards runs RESTORE_COMMAND.
 
 import * as vscode from 'vscode';
 import { BoardPanel } from '../webviews/boardPanel';
+import { RESTORE_COMMAND } from './archive';
 import type { Feature } from './index';
 import { OPEN_ITEM_COMMAND } from './itemPanel';
 import { configuredPhases } from './items';
@@ -32,6 +34,8 @@ export const boardFeature: Feature = {
         phases: () => configuredPhases(warnOnce),
         itemChanged: (file) => ctx.catalog.applyChanges([{ path: file, kind: 'changed' }]),
         openItem: (itemId) => void vscode.commands.executeCommand(OPEN_ITEM_COMMAND, itemId),
+        search: ctx.search,
+        restore: (itemId) => void vscode.commands.executeCommand(RESTORE_COMMAND, itemId),
       });
       created.onDidDispose(() => {
         if (panel === created) panel = undefined;
