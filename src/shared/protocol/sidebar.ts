@@ -15,6 +15,8 @@ import { z } from 'zod';
 
 const id = z.string().min(1).max(2000);
 const hex = z.string().regex(/^#[0-9a-fA-F]{3,8}$/);
+/** A codicon id (`package`, `circle-large-outline`), rendered with the bundled codicon font. */
+const codicon = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
 // ---- model -------------------------------------------------------------------
 
@@ -71,6 +73,8 @@ export const sidebarItemSchema = z.strictObject({
   /** `KEY Title`. */
   label: z.string(),
   phase: z.string().optional(),
+  /** Codicon of the phase (as in the old tree); absent = default (warning when the phase is unknown). */
+  icon: codicon.optional(),
   /** The phase is missing or not configured. */
   phaseUnknown: z.boolean(),
   /** Needs-input wins over running. */
@@ -86,8 +90,10 @@ export type SidebarItem = z.infer<typeof sidebarItemSchema>;
 export const sidebarProjectSchema = z.strictObject({
   slug: id,
   name: z.string(),
-  /** Emoji icon (shown instead of the default glyph). */
+  /** Emoji icon (shown instead of the codicon). */
   emoji: z.string().optional(),
+  /** Project codicon (`icon` in project.md, else `project`), tinted in the project color. */
+  icon: codicon.optional(),
   colors: sidebarColorsSchema.optional(),
   /** Sessions running or waiting for input. */
   liveCount: z.number().int().nonnegative(),
@@ -125,6 +131,7 @@ export const sidebarArchiveGroupSchema = z.strictObject({
   /** Project slug; absent for the Inbox group. */
   slug: z.string().optional(),
   emoji: z.string().optional(),
+  icon: codicon.optional(),
   colors: sidebarColorsSchema.optional(),
   /** The project itself is archived (Restore on the group). */
   restorable: z.boolean(),
@@ -216,7 +223,7 @@ export const SIDEBAR_MENUS: Readonly<Record<SidebarContext, readonly SidebarMenu
   inbox: [m('newSession', 'New Session', '1_create'), m('newSessionWith', 'New Session with…', '1_create')],
   'archive.project': [m('restore', 'Restore', '8_archive')],
   'archive.item': [m('restore', 'Restore', '8_archive')],
-  'archive.session': [m('restore', 'Restore', '8_archive')],
+  'archive.session': [m('openSession', 'Open Session', '1_open'), m('restore', 'Restore', '8_archive')],
   'archive.group': [],
 };
 

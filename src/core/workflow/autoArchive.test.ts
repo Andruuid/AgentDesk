@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultPhases } from '../model/phases';
 import type { ItemEntry } from '../vault/itemRepo';
+import type { SessionEntry } from '../vault/sessionRepo';
 import { SharedLock } from '../vault/sharedLock';
 import {
   DAY_MS,
@@ -13,6 +14,7 @@ import {
   readLastRunFile,
   resolveAutoArchiveDays,
   runAutoArchive,
+  sessionArchiveCandidates,
   writeLastRunFile,
   type AutoArchiveRunner,
 } from './autoArchive';
@@ -66,7 +68,12 @@ describe('autoArchiveCandidates', () => {
 
   it('the finished phase is Complete (or a custom Done), else the last one', () => {
     expect(donePhase(phases)?.name).toBe('Complete');
-    expect(donePhase([{ id: 'done', name: 'Done' }, { id: 'later', name: 'Later' }])?.name).toBe('Done');
+    expect(
+      donePhase([
+        { id: 'done', name: 'Done' },
+        { id: 'later', name: 'Later' },
+      ])?.name,
+    ).toBe('Done');
     expect(
       donePhase([
         { id: 'a', name: 'A' },
@@ -87,6 +94,45 @@ describe('autoArchiveCandidates', () => {
     expect(isDue(NOW - DAY_MS + 1, NOW)).toBe(false);
     expect(isDue(NOW - DAY_MS, NOW)).toBe(true);
     expect(isDue(NOW + DAY_MS, NOW)).toBe(true); // clock went back
+  });
+});
+
+function session(name: string, status: string, daysIdle: number, extra: Partial<SessionEntry> = {}): SessionEntry {
+  return {
+    file: `/v/inbox/sessions/${name}.md`,
+    dir: '/v/inbox/sessions',
+    itemId: undefined,
+    id: name,
+    title: name,
+    titleSource: 'auto',
+    provider: undefined,
+    model: undefined,
+    status,
+    created: new Date(NOW - 100 * DAY_MS).toISOString(),
+    updated: new Date(NOW - daysIdle * DAY_MS).toISOString(),
+    archived: false,
+    summary: undefined,
+    filesTouched: [],
+    warning: undefined,
+    ...extra,
+  };
+}
+
+describe('sessionArchiveCandidates', () => {
+  it('takes done sessions idle for more than `days`, oldest first; never idle/archived/invalid/blocked; 0 disables', () => {
+    const sessions = [
+      session('a', 'done', 15),
+      session('b', 'done', 13),
+      session('c', 'idle', 40),
+      session('d', 'done', 30),
+      session('e', 'done', 30, { archived: true }),
+      session('f', 'done', 30, { warning: 'bad' }),
+      session('g', 'done', 30),
+      session('h', 'done', 0, { updated: '', created: new Date(NOW - 20 * DAY_MS).toISOString() }),
+    ];
+    const opts = { days: 14, now: NOW, isBlocked: (s: SessionEntry) => s.id === 'g' };
+    expect(sessionArchiveCandidates(sessions, opts).map((s) => s.id)).toEqual(['d', 'h', 'a']);
+    expect(sessionArchiveCandidates(sessions, { ...opts, days: 0 })).toEqual([]);
   });
 });
 

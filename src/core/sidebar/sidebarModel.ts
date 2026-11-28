@@ -4,7 +4,7 @@
 //
 // Layout: live sessions (compact strip, any window), projects (banners) →
 // work items → sessions, "Unfiled" (sessions without a work item, the old
-// Inbox; empty = absent), Archive (lazy: groups only while open).
+// Inbox; empty = absent), Archive (lazy: groups only while open or filtered).
 //
 // Sort: sessions by last activity, newest first. Last activity is the
 // session's front-matter `updated` (stamped on every save after a turn, a
@@ -72,6 +72,18 @@ export function projectColors(color: string | undefined): SidebarColors | undefi
 
 function projectEmoji(p: ProjectEntry | undefined): string | undefined {
   return projectIcon(p?.project?.icon).prefix;
+}
+
+const CODICON_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** The project's codicon as in the old tree (`projectIcon`); a warning for an invalid project. */
+function projectCodicon(p: ProjectEntry | undefined): string {
+  return p?.warning ? 'warning' : projectIcon(p?.project?.icon).codicon;
+}
+
+/** A phase codicon id, when it is one (the setting is free text). */
+function codiconOrUndefined(id: string | undefined): string | undefined {
+  return id && CODICON_ID.test(id) ? id : undefined;
 }
 
 function time(iso: string | undefined): number | undefined {
@@ -166,6 +178,7 @@ export function buildSidebarModel(input: SidebarInput): SidebarModel {
       slug: p.slug,
       name: p.name,
       ...(emoji ? { emoji } : {}),
+      icon: projectCodicon(p),
       ...(colors ? { colors } : {}),
       liveCount,
       needsInput,
@@ -193,10 +206,13 @@ export function buildSidebarModel(input: SidebarInput): SidebarModel {
     const itemTime = Math.max(own, sessions[0]?.time ?? 0, live ? now : 0);
     const phase = findPhase(phases, i.phase);
     const label = itemLabel(i);
+    // As the old tree (itemNode.ts): the phase codicon, a warning when invalid or the phase is unknown.
+    const icon = i.warning || !phase ? 'warning' : (codiconOrUndefined(phase.icon) ?? 'circle-large-outline');
     return {
       id: i.id,
       label,
       ...((phase?.name ?? i.phase) ? { phase: phase?.name ?? i.phase } : {}),
+      icon,
       phaseUnknown: !i.warning && !phase,
       ...(live ? { live } : {}),
       time: itemTime,
@@ -260,7 +276,8 @@ export function buildSidebarModel(input: SidebarInput): SidebarModel {
   const inboxVisible = archivedInbox && (!match || match.archivedInbox);
   const hasArchive = inboxVisible || [...archivedSlugs].some(slugVisible);
   let archive: SidebarArchiveGroup[] | undefined;
-  if (input.archiveOpen && hasArchive) {
+  // Lazy: only while the Archive is open, or a filter is set (its archived matches show there).
+  if ((input.archiveOpen || match) && hasArchive) {
     archive = [];
     if (inboxVisible) {
       archive.push({
@@ -311,6 +328,7 @@ export function buildSidebarModel(input: SidebarInput): SidebarModel {
         label: entry?.name ?? slug,
         slug,
         ...(emoji ? { emoji } : {}),
+        icon: entry ? projectCodicon(entry) : 'project',
         ...(colors ? { colors } : {}),
         restorable: !!archivedProject,
         ...(archivedProject

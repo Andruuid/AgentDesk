@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { SidebarModel, SidebarWebviewToHost } from '../../../src/shared/protocol/sidebar';
+import type { SidebarModel, SidebarSession, SidebarWebviewToHost } from '../../../src/shared/protocol/sidebar';
 import { relTime } from './relTime';
 import { SidebarApp } from './SidebarApp';
 
@@ -55,14 +55,29 @@ const model: SidebarModel = {
 let host: HTMLDivElement | undefined;
 afterEach(() => host?.remove());
 
-function render(): SidebarWebviewToHost[] {
+function render(m: SidebarModel = model, state?: unknown): SidebarWebviewToHost[] {
   const posted: SidebarWebviewToHost[] = [];
   host = document.createElement('div');
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(<SidebarApp post={(m) => posted.push(m)} initialModel={model} initialNow={NOW} />));
+  const viewState = { getState: () => state, setState: () => undefined };
+  act(() =>
+    root.render(<SidebarApp post={(x) => posted.push(x)} viewState={viewState} initialModel={m} initialNow={NOW} />),
+  );
   return posted;
 }
+
+const s = (file: string, title: string, extra: Partial<SidebarSession> = {}): SidebarSession => ({
+  file,
+  sessionId: file,
+  title,
+  state: 'idle',
+  external: false,
+  time: NOW,
+  tooltip: title,
+  context: 'session',
+  ...extra,
+});
 
 describe('SidebarApp', () => {
   it('draws the project banner, the item with its phase and the session without the billing route', () => {
@@ -83,6 +98,78 @@ describe('SidebarApp', () => {
       type: 'run',
       command: 'agentdesk.openSession',
       target: { kind: 'session', id: '/v/s/one.md' },
+    });
+  });
+});
+
+describe('SidebarApp done fold and archive', () => {
+  it('folds done sessions into a collapsed "Done (n)" row and shows codicons', () => {
+    const item = model.projects[0]!.items[0]!;
+    const m: SidebarModel = {
+      ...model,
+      projects: [
+        {
+          ...model.projects[0]!,
+          icon: 'rocket',
+          items: [{ ...item, icon: 'tools', sessions: [s('/a', 'Active'), s('/d', 'Finished', { state: 'done' })] }],
+        },
+      ],
+    };
+    const posted = render(m);
+    expect(host!.querySelector('.banner-glyph .codicon-rocket')).not.toBeNull();
+    expect(host!.querySelector('.item-icon .codicon-tools')).not.toBeNull();
+    expect(host!.textContent).not.toContain('Finished');
+    const done = host!.querySelector<HTMLElement>('.row-done')!;
+    expect(done.textContent).toBe('Done (1)');
+    act(() => done.click());
+    expect(host!.textContent).toContain('Finished');
+    act(() => host!.querySelector<HTMLButtonElement>('.row.session button[title="Archive"]')!.click());
+    expect(posted).toContainEqual({ type: 'run', command: 'agentdesk.archive', target: { kind: 'session', id: '/a' } });
+  });
+
+  it('searches the archive by title and item key, with the project and item as context', () => {
+    const m: SidebarModel = {
+      ...model,
+      hasArchive: true,
+      archive: [
+        {
+          key: 'orca',
+          label: 'ORCA',
+          slug: 'orca',
+          restorable: false,
+          items: [
+            {
+              id: 'orca/old',
+              label: 'ORCA-7 Payments',
+              tooltip: '',
+              sessions: [s('/x', 'Stripe hooks', { context: 'archive.session' })],
+            },
+          ],
+          sessions: [s('/y', 'Login spike', { context: 'archive.session', itemLabel: 'ORCA-1 Login' })],
+        },
+      ],
+    };
+    const posted = render(m, { archiveOpen: true });
+    const input = host!.querySelector<HTMLInputElement>('.archive-search input')!;
+    const type = (v: string): void =>
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, v);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('orca-7');
+    const archive = host!.querySelector('.archive')!;
+    expect(archive.textContent).toContain('ORCA-7 Payments');
+    expect(archive.textContent).toContain('Stripe hooks');
+    expect(archive.textContent).toContain('ORCA › ORCA-7 Payments');
+    expect(archive.textContent).not.toContain('Login spike');
+    type('LOGIN');
+    expect(archive.textContent).toContain('Login spike');
+    act(() => archive.querySelector<HTMLButtonElement>('.row.session button[title="Restore"]')!.click());
+    expect(posted).toContainEqual({
+      type: 'run',
+      command: 'agentdesk.restore',
+      target: { kind: 'archivedSession', id: '/y' },
     });
   });
 });

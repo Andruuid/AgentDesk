@@ -65,6 +65,7 @@ import {
   pathKey,
   readSession,
   SessionFileWriter,
+  type SessionEntry,
 } from '../../core/vault/sessionRepo';
 import { ClaudeCodeProvider } from '../../providers/claude/claudeProvider';
 import { CopilotSdkProvider } from '../../providers/copilotSdk/copilotSdkProvider';
@@ -101,6 +102,7 @@ import { headBaselineOf } from '../../core/git/headBaseline';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
 import { contextDir } from '../../core/vault/contextRepo';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
+import { ArchivedSessionNode } from '../tree/nodes/archiveNode';
 import { InboxNode } from '../tree/nodes/inboxNode';
 import { ItemNode } from '../tree/nodes/itemNode';
 import { ProjectNode } from '../tree/nodes/projectNode';
@@ -396,7 +398,12 @@ async function openSession(
   turn?: number,
 ): Promise<ChatController | undefined> {
   const { ctx } = s;
-  const file = arg instanceof SessionNode ? arg.entry.file : typeof arg === 'string' ? arg : await pickSessionFile(ctx);
+  const file =
+    arg instanceof SessionNode
+      ? arg.entry.file
+      : typeof arg === 'string'
+        ? arg
+        : await pickSessionFile(ctx, 'AgentDesk: Open Session', { includeArchived: true });
   if (!file) return undefined;
   const entry = ctx.catalog.sessionByFile(file);
   const open =
@@ -788,27 +795,74 @@ function modelChoice(
   });
 }
 
-/** Session QuickPick from the catalog (palette use without a tree node), newest first. */
+/**
+ * Session QuickPick from the catalog (palette use without a tree node), newest
+ * first. With `includeArchived` (Open Session), archived sessions follow,
+ * marked "(archived)": picking one opens it, and its "Restore" button
+ * restores it instead (agentdesk.restore).
+ */
 export async function pickSessionFile(
   ctx: FeatureContext,
   title = 'AgentDesk: Open Session',
+  opts: { includeArchived?: boolean } = {},
 ): Promise<string | undefined> {
   await ctx.catalog.ready();
-  const sessions = ctx.catalog.allSessions().filter((x) => !x.archived);
-  if (!sessions.length) {
+  const all = ctx.catalog.allSessions();
+  const byNewest = (a: SessionEntry, b: SessionEntry): number =>
+    (b.updated || b.created).localeCompare(a.updated || a.created);
+  const live = all.filter((x) => !x.archived);
+  const archived = opts.includeArchived ? all.filter((x) => x.archived).sort(byNewest) : [];
+  if (!live.length && !archived.length) {
     void vscode.window.showInformationMessage('AgentDesk: there are no saved sessions yet.');
     return undefined;
   }
-  const picked = await vscode.window.showQuickPick(
-    sessions.map((x) => ({
-      label: x.title,
-      description: x.itemId ? (ctx.catalog.item(x.itemId)?.title ?? x.itemId) : 'Inbox',
-      detail: x.created.slice(0, 16).replace('T', ' '),
-      file: x.file,
-    })),
-    { title, matchOnDescription: true },
-  );
-  return picked?.file;
+  const where = (x: SessionEntry): string => (x.itemId ? (ctx.catalog.item(x.itemId)?.title ?? x.itemId) : 'Unfiled');
+  const restoreButton: vscode.QuickInputButton = {
+    iconPath: new vscode.ThemeIcon('discard'),
+    tooltip: 'Restore from the archive',
+  };
+  type Pick = vscode.QuickPickItem & { file?: string; entry?: SessionEntry };
+  const items: Pick[] = live.map((x) => ({
+    label: x.title,
+    description: where(x),
+    detail: x.created.slice(0, 16).replace('T', ' '),
+    file: x.file,
+  }));
+  if (archived.length) {
+    items.push({ label: 'Archived', kind: vscode.QuickPickItemKind.Separator });
+    for (const x of archived) {
+      items.push({
+        label: x.title,
+        description: `(archived) · ${where(x)}`,
+        detail: (x.updated || x.created).slice(0, 16).replace('T', ' '),
+        file: x.file,
+        entry: x,
+        buttons: [restoreButton],
+      });
+    }
+  }
+  const qp = vscode.window.createQuickPick<Pick>();
+  qp.title = title;
+  qp.items = items;
+  qp.matchOnDescription = true;
+  return new Promise<string | undefined>((resolve) => {
+    let picked: string | undefined;
+    qp.onDidAccept(() => {
+      picked = qp.selectedItems[0]?.file;
+      qp.hide();
+    });
+    qp.onDidTriggerItemButton((e) => {
+      if (!e.item.entry) return;
+      const node = new ArchivedSessionNode(e.item.entry);
+      qp.hide();
+      void vscode.commands.executeCommand('agentdesk.restore', node);
+    });
+    qp.onDidHide(() => {
+      qp.dispose();
+      resolve(picked);
+    });
+    qp.show();
+  });
 }
 
 function deps(ctx: FeatureContext): { writeLock: FeatureContext['writeLock']; vaultLock: FeatureContext['vaultLock'] } {

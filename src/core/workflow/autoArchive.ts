@@ -2,7 +2,11 @@
 //
 // Work items in the Complete phase (formerly Done) longer than `agentdesk.autoArchiveDays`
 // (default 14; 0 = off), measured from `phaseChangedAt`, are archived once a
-// day. Decision (`autoArchiveCandidates`, `isDue`) is pure; `runAutoArchive`
+// day. Also, done sessions (front-matter `status: done`) not active for
+// `agentdesk.autoArchiveSessionsDays` (default 14; 0 = off), by `updated`
+// (else `created`), are archived on the same run (`sessionArchiveCandidates`);
+// live or open sessions are left alone (`isBlocked`). Decision
+// (`autoArchiveCandidates`, `sessionArchiveCandidates`, `isDue`) is pure; `runAutoArchive`
 // runs it under the cross-window vault lock and re-reads the last-run time
 // inside the lock, so of several windows only the first one in a day archives.
 // The last-run time lives outside the vault (`<globalStorage>/runtime/
@@ -13,9 +17,11 @@ import * as path from 'node:path';
 import { DONE_PHASES, findAnyPhase, findPhase, type Phase } from '../model/phases';
 import { atomicWrite } from '../vault/atomicWrite';
 import type { ItemEntry } from '../vault/itemRepo';
+import type { SessionEntry } from '../vault/sessionRepo';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_AUTO_ARCHIVE_DAYS = 14;
+export const DEFAULT_AUTO_ARCHIVE_SESSIONS_DAYS = 14;
 export const AUTO_ARCHIVE_STATE_FILE = 'auto-archive.json';
 
 /** The finished phase: Complete (or Done, also by alias), else the last configured phase. */
@@ -23,9 +29,9 @@ export function donePhase(phases: readonly Phase[]): Phase | undefined {
   return findAnyPhase(phases, DONE_PHASES) ?? phases[phases.length - 1];
 }
 
-/** `agentdesk.autoArchiveDays` as a whole number ≥ 0; anything invalid gives the default. */
-export function resolveAutoArchiveDays(setting: unknown): number {
-  if (typeof setting !== 'number' || !Number.isFinite(setting) || setting < 0) return DEFAULT_AUTO_ARCHIVE_DAYS;
+/** `agentdesk.autoArchiveDays` (or `…SessionsDays`) as a whole number ≥ 0; anything invalid gives `fallback`. */
+export function resolveAutoArchiveDays(setting: unknown, fallback = DEFAULT_AUTO_ARCHIVE_DAYS): number {
+  if (typeof setting !== 'number' || !Number.isFinite(setting) || setting < 0) return fallback;
   return Math.floor(setting);
 }
 
@@ -56,38 +62,73 @@ export function autoArchiveCandidates(items: readonly ItemEntry[], opts: Candida
   return out.sort((a, b) => a.since - b.since).map((x) => x.item);
 }
 
+export interface SessionCandidateOptions {
+  /** 0 disables session auto-archive. */
+  readonly days: number;
+  readonly now: number;
+  /** Sessions to leave alone (live in any window, open in a chat panel, in an item that moves anyway …). */
+  readonly isBlocked?: (session: SessionEntry) => boolean;
+}
+
+/**
+ * Done sessions (`status: done`) whose last activity (`updated`, else
+ * `created`) is more than `days` ago, oldest first. Invalid, archived and
+ * undated sessions are never picked. Pure.
+ */
+export function sessionArchiveCandidates(
+  sessions: readonly SessionEntry[],
+  opts: SessionCandidateOptions,
+): SessionEntry[] {
+  if (opts.days <= 0) return [];
+  const limit = opts.days * DAY_MS;
+  const out: { session: SessionEntry; since: number }[] = [];
+  for (const session of sessions) {
+    if (session.archived || session.warning || session.status !== 'done') continue;
+    const updated = Date.parse(session.updated);
+    const since = Number.isNaN(updated) ? Date.parse(session.created) : updated;
+    if (Number.isNaN(since) || opts.now - since <= limit) continue;
+    if (opts.isBlocked?.(session)) continue;
+    out.push({ session, since });
+  }
+  return out.sort((a, b) => a.since - b.since).map((x) => x.session);
+}
+
 /** True when the job has not run in the last `intervalMs`. A last run in the future (clock change) counts as due. */
 export function isDue(lastRun: number | undefined, now: number, intervalMs = DAY_MS): boolean {
   return lastRun === undefined || now - lastRun >= intervalMs || lastRun > now;
 }
 
-export interface AutoArchiveRunner<T> {
+/** `C`: what gets archived (a work item by default; the extension passes items and sessions). */
+export interface AutoArchiveRunner<T, C = ItemEntry> {
   readonly lock: { withLock<R>(fn: () => Promise<R>): Promise<R> };
   readLastRun(): Promise<number | undefined>;
   writeLastRun(ms: number): Promise<void>;
   /** Current candidates (called inside the lock). */
-  candidates(): readonly ItemEntry[] | Promise<readonly ItemEntry[]>;
-  /** Archives one item; the caller's lock is already held. */
-  archive(item: ItemEntry): Promise<T>;
+  candidates(): readonly C[] | Promise<readonly C[]>;
+  /** Archives one candidate; the caller's lock is already held. */
+  archive(item: C): Promise<T>;
   now(): number;
 }
 
-export interface AutoArchiveRun<T> {
+export interface AutoArchiveRun<T, C = ItemEntry> {
   /** False when it was not due (or another window ran it first). */
   readonly ran: boolean;
   readonly archived: readonly T[];
-  readonly failed: readonly { readonly item: ItemEntry; readonly error: unknown }[];
+  readonly failed: readonly { readonly item: C; readonly error: unknown }[];
 }
 
 /** Runs the daily job once if due. `force` ignores the last-run time (command "Run Auto-Archive Now"). */
-export async function runAutoArchive<T>(runner: AutoArchiveRunner<T>, force = false): Promise<AutoArchiveRun<T>> {
-  const skipped: AutoArchiveRun<T> = { ran: false, archived: [], failed: [] };
+export async function runAutoArchive<T, C = ItemEntry>(
+  runner: AutoArchiveRunner<T, C>,
+  force = false,
+): Promise<AutoArchiveRun<T, C>> {
+  const skipped: AutoArchiveRun<T, C> = { ran: false, archived: [], failed: [] };
   if (!force && !isDue(await runner.readLastRun(), runner.now())) return skipped;
   return runner.lock.withLock(async () => {
     // Re-check inside the lock: another window may have run it meanwhile.
     if (!force && !isDue(await runner.readLastRun(), runner.now())) return skipped;
     const archived: T[] = [];
-    const failed: { item: ItemEntry; error: unknown }[] = [];
+    const failed: { item: C; error: unknown }[] = [];
     for (const item of await runner.candidates()) {
       try {
         archived.push(await runner.archive(item));

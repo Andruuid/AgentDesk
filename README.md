@@ -12,8 +12,12 @@ so it can be given to the agent without ever being pushed to GitHub.
   files-touched chips that open a diff.
 - A sidebar with your projects as colored banners, their work items and
   sessions (most recently active first, live ones on top), a **Live** strip
-  for running sessions, **Unfiled** sessions and the **Archive** at the
-  bottom; right-click or "…" on any row for its actions; a
+  for running sessions, **Unfiled** sessions (chats not attached to a work
+  item) and the **Archive** at the bottom; codicons as in VS Code's own
+  trees; done sessions fold into a collapsed **Done (n)** row; archive a
+  session from its hover button, and old done sessions are archived
+  automatically; the Archive has a search box and **Restore** on every row;
+  right-click or "…" on any row for its actions; a
   **board** with drag-and-drop phases; a **work item panel** with notes,
   context files, sessions, files touched and the handoff note.
 - **Search** over everything (transcripts, notes, labels, keys, branches,
@@ -179,6 +183,7 @@ separate from the phase.
 | `agentdesk.defaultMode` | `default` | Chat mode for new sessions: `default` (ask before edits), `acceptEdits` (edit automatically), `plan` (plan mode), `bypass` (bypass permissions; vault-leak requests still ask). |
 | `agentdesk.notifications` | `true` | Notify with "Open" when a session in a hidden or unfocused panel finishes, fails or needs input. A project turns them off with `notify: false`. |
 | `agentdesk.autoArchiveDays` | `14` | Work items in Complete for longer than this are archived once a day (with Undo). `0` turns auto-archive off. |
+| `agentdesk.autoArchiveSessionsDays` | `14` | Sessions marked done and not active for longer than this are archived by the same daily run (with Undo); running, waiting and open sessions never are. They stay searchable (sidebar Archive search, **Open Session** lists them as "(archived)") and can be restored. `0` turns it off. |
 | `agentdesk.allowRepoLocalContext` | `false` | Offers **Create Repo-Local Context Folder** (see [Safety](#safety)). |
 | `agentdesk.worktreeRoot` | `""` | Folder for worktrees created from ticket text, as `<root>/<project>/<item>`; must be outside the vault. Empty means `C:\AgentDeskWorktrees` (Windows) or `~/AgentDeskWorktrees`. Machine scope. |
 

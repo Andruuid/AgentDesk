@@ -51,6 +51,9 @@ export default defineConfig(({ mode }) => {
   const names = Object.keys(WEBVIEWS) as (keyof typeof WEBVIEWS)[];
   return {
     root: here('.'),
+    // Relative asset URLs: the sidebar's codicon.ttf is referenced from
+    // sidebar.css as ./codicon.ttf (resolved against the webview URI).
+    base: './',
     plugins: [react()],
     publicDir: false,
     environments: Object.fromEntries(names.map((n, i) => [n, environment(n, WEBVIEWS[n], i === 0)])),
