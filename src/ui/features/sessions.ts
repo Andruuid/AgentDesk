@@ -36,15 +36,25 @@ export const sessionsFeature: Feature = {
     const nodes = (list: readonly SessionEntry[]): SessionNode[] =>
       list.filter((s) => !s.archived).map((s) => new SessionNode(s));
     ctx.extension.subscriptions.push(
-      ctx.tree.registerChildren(ItemNode.kind, async (parent) => {
-        if (!(parent instanceof ItemNode)) return [];
-        await ctx.catalog.ready();
-        return nodes(ctx.catalog.sessionsOfItem(parent.entry.id));
-      }),
-      ctx.tree.registerChildren(InboxNode.kind, async () => {
-        await ctx.catalog.ready();
-        return nodes(ctx.catalog.inboxSessions());
-      }),
+      ctx.tree.registerChildren(
+        ItemNode.kind,
+        async (parent) => {
+          if (!(parent instanceof ItemNode)) return [];
+          await ctx.catalog.ready();
+          return nodes(ctx.catalog.sessionsOfItem(parent.entry.id));
+        },
+        50,
+        (parent) => parent instanceof ItemNode && ctx.catalog.sessionsOfItem(parent.entry.id).some((s) => !s.archived),
+      ),
+      ctx.tree.registerChildren(
+        InboxNode.kind,
+        async () => {
+          await ctx.catalog.ready();
+          return nodes(ctx.catalog.inboxSessions());
+        },
+        50,
+        () => ctx.catalog.inboxSessions().some((s) => !s.archived),
+      ),
       vscode.commands.registerCommand(RENAME_SESSION_COMMAND, (node?: AgentDeskNode) => renameSession(ctx, node)),
       vscode.commands.registerCommand(MOVE_SESSION_COMMAND, (node?: AgentDeskNode) => moveSession(ctx, node)),
       vscode.commands.registerCommand(MARK_SESSION_DONE_COMMAND, (node?: unknown) => markDone(ctx, node)),

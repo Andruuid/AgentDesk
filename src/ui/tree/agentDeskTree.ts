@@ -40,9 +40,17 @@ export type ChildProvider = (
  */
 export type NodeDecorator = (node: AgentDeskNode, item: vscode.TreeItem) => void;
 
+/**
+ * Cheap, synchronous "does `parent` have children from this provider?".
+ * Lets the tree leave out the expand arrow of an empty node (an item
+ * without sessions). A provider without one is assumed to have children.
+ */
+export type HasChildren = (parent: AgentDeskNode) => boolean;
+
 interface Registration {
   readonly order: number;
   readonly provider: ChildProvider;
+  readonly hasChildren?: HasChildren;
 }
 
 export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vscode.Disposable {
@@ -58,9 +66,14 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
    * Contributes children under every node of `parentKind`. Lower `order`
    * comes first. Root order in use: Today 0, Inbox 10, projects 20, Archive 90.
    */
-  registerChildren(parentKind: string, provider: ChildProvider, order = 50): vscode.Disposable {
+  registerChildren(
+    parentKind: string,
+    provider: ChildProvider,
+    order = 50,
+    hasChildren?: HasChildren,
+  ): vscode.Disposable {
     const list = this.providers.get(parentKind) ?? [];
-    const reg: Registration = { order, provider };
+    const reg: Registration = { order, provider, ...(hasChildren ? { hasChildren } : {}) };
     list.push(reg);
     list.sort((a, b) => a.order - b.order);
     this.providers.set(parentKind, list);
@@ -112,15 +125,27 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
       }
     }
     // `new vscode.TreeItem(label)` defaults collapsibleState to None, not
-    // undefined, so "unset" and None look the same here: any kind with a
-    // registered child provider gets an expand arrow unless the node chose
-    // Expanded itself.
-    if (this.providers.get(node.kind)?.length) {
+    // undefined, so "unset" and None look the same here: a node gets an
+    // expand arrow when a registered child provider may have children for
+    // it (no `hasChildren`, or it says yes), unless it chose Expanded itself.
+    if (this.mayHaveChildren(node)) {
       if (!item.collapsibleState) item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
-    } else if (item.collapsibleState === undefined) {
+    } else {
       item.collapsibleState = vscode.TreeItemCollapsibleState.None;
     }
     return item;
+  }
+
+  private mayHaveChildren(node: AgentDeskNode): boolean {
+    return (this.providers.get(node.kind) ?? []).some((r) => {
+      if (!r.hasChildren) return true;
+      try {
+        return r.hasChildren(node);
+      } catch (err) {
+        this.log.error(`Tree: checking the children of a ${node.kind} node failed`, err);
+        return true;
+      }
+    });
   }
 
   async getChildren(node?: AgentDeskNode): Promise<AgentDeskNode[]> {
