@@ -56,9 +56,9 @@ describe('snapshot store', () => {
     const a = inRepo('a.ts');
     expect(await store.recordBaseline('s1', a, { text: 'v1\n' })).toBe(true);
     expect(await store.recordBaseline('s1', a, { text: 'v2\n' })).toBe(false);
-    expect(await store.baseline('s1', a)).toEqual({ kind: 'text', text: 'v1\n' });
+    expect(await store.baseline('s1', a)).toEqual({ kind: 'text', text: 'v1\n', source: 'edit' });
     expect(await store.recordBaseline('s1', inRepo('new.ts'), NEW_FILE)).toBe(true);
-    expect(await store.baseline('s1', inRepo('new.ts'))).toEqual({ kind: 'new' });
+    expect(await store.baseline('s1', inRepo('new.ts'))).toEqual({ kind: 'new', source: 'edit' });
     expect(await store.baseline('s1', inRepo('other.ts'))).toBeUndefined();
     expect(await store.baseline('s2', a)).toBeUndefined();
     const index = JSON.parse(fs.files.get(path.join(root, 's1', 'index.json'))!);
@@ -79,7 +79,7 @@ describe('snapshot store', () => {
     ]);
     const fresh = new SnapshotStore(root, { fs });
     expect((await fresh.list('s1')).map((e) => e.path)).toEqual([inRepo('a.ts'), inRepo('b.ts')]);
-    expect(await fresh.baseline('s1', inRepo('a.ts'))).toEqual({ kind: 'text', text: 'first' });
+    expect(await fresh.baseline('s1', inRepo('a.ts'))).toEqual({ kind: 'text', text: 'first', source: 'edit' });
     // Content-addressed: equal baselines share one blob.
     expect([...fs.files.keys()].filter((k) => k.includes('blobs'))).toHaveLength(1);
   });

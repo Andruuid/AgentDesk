@@ -9,10 +9,29 @@
 // (`done`, `aborted` flag) or `session.error` (`error`), whichever comes
 // first; an `assistant.message` that never arrived (Stop mid-stream) is
 // sent as `message` from its deltas, so the transcript keeps the text.
-// Assistant events outside a turn are dropped. Tools, permissions and file
-// edits are S-36.
+// Assistant and tool events outside a turn are dropped.
+//
+// S-36, tools and file edits:
+// - `tool.execution_start` -> `toolCall`. The kind comes from the event's
+//   shape, not the tool name (S-00 finding 5): `shellToolInfo` = shell, an
+//   MCP server = mcp, a permission request seen for the call = its kind;
+//   only then a small table of the built-in names (`view`, `apply_patch`...),
+//   then `readOnly` = read, else other.
+// - `tool.shell_output` -> `toolOutput`; `tool.execution_complete` ->
+//   `toolResult` (full `detailedContent`, exit code).
+// - File edits: an approved write permission request carries the planned
+//   before/after per file (`noteProposed`). `tool.execution_complete`
+//   reports what was really written (`fileEdits [{path, kind}]`, an
+//   experimental field): each becomes `fileEdit { phase: 'applied' }`,
+//   with the planned before-content when the request had it (pre-edit
+//   snapshot) and without it otherwise (files touched then diffs against
+//   `git HEAD`). A successful call that reports no `fileEdits` falls back
+//   to its approved plan.
 
-import type { AgentErrorCode, AgentEvent } from '../types';
+import * as path from 'node:path';
+import { pathKey } from '../../core/vault/sessionRepo';
+import type { AgentErrorCode, AgentEvent, ToolKind } from '../types';
+import type { ProposedFile } from './permissionPolicy';
 
 /** The part of an SDK `SessionEvent` the mapper reads. */
 export interface SdkEvent {
@@ -39,6 +58,10 @@ export class CopilotEventMapper {
   private model: string | undefined;
   private announced: string | undefined;
   private autoPick: string | undefined;
+  /** S-36: approved write plans by tool call id. */
+  private readonly proposed = new Map<string, ProposedFile[]>();
+  /** S-36: request kinds seen in permission requests, by tool call id. */
+  private readonly requestKinds = new Map<string, ToolKind>();
 
   constructor(
     readonly sessionId: string,
@@ -65,6 +88,17 @@ export class CopilotEventMapper {
     return this.announce();
   }
 
+  /** S-36: the kind of a permission request for `callId` (it may come before or after the call's start). */
+  noteRequestKind(callId: string | undefined, kind: ToolKind): void {
+    if (callId) this.requestKinds.set(callId, kind);
+  }
+
+  /** S-36: an approved write's planned files, reported as applied when the call completes. */
+  noteProposed(callId: string | undefined, files: readonly ProposedFile[]): void {
+    if (!callId || !files.length) return;
+    this.proposed.set(callId, [...(this.proposed.get(callId) ?? []), ...files]);
+  }
+
   /** Ends a running turn from outside (send failed, abort timed out). */
   endTurn(how: { aborted: true } | { error: SdkErrorData }): AgentEvent[] {
     if (!this.inTurn) return [];
@@ -78,7 +112,7 @@ export class CopilotEventMapper {
   map(e: SdkEvent): AgentEvent[] {
     const d = (e.data ?? {}) as Record<string, unknown>;
     // Text outside a turn (e.g. history a resume might replay) is already in the transcript.
-    if (!this.inTurn && e.type.startsWith('assistant.')) return [];
+    if (!this.inTurn && (e.type.startsWith('assistant.') || e.type.startsWith('tool.'))) return [];
     switch (e.type) {
       case 'session.model_change': {
         const m = str(d.newModel);
@@ -115,6 +149,22 @@ export class CopilotEventMapper {
         this.lastText = text;
         return [{ type: 'message', messageId: id, text }];
       }
+      case 'tool.execution_start': {
+        const callId = str(d.toolCallId);
+        if (!callId) return [];
+        const tool = str(d.toolName) ?? 'tool';
+        const kind = this.kindOf(callId, tool, d);
+        const title = str(d.toolTitle) || titleOf(tool, kind, d.arguments);
+        return [{ type: 'toolCall', callId, tool, kind, title, input: d.arguments ?? {} }];
+      }
+      case 'tool.shell_output': {
+        const callId = str(d.toolCallId);
+        const text = str(d.text);
+        if (!callId || !text) return [];
+        return [{ type: 'toolOutput', callId, stream: d.stream === 'stderr' ? 'stderr' : 'stdout', text }];
+      }
+      case 'tool.execution_complete':
+        return this.toolComplete(d);
       case 'session.warning': {
         const text = str(d.message);
         return text ? [{ type: 'notice', level: 'warning', code: str(d.warningType), text }] : [];
@@ -131,6 +181,73 @@ export class CopilotEventMapper {
       default:
         return [];
     }
+  }
+
+  private kindOf(callId: string, tool: string, d: Record<string, unknown>): ToolKind {
+    if (d.shellToolInfo && typeof d.shellToolInfo === 'object') return 'shell';
+    if (str(d.mcpServerName) || str(d.mcpToolName)) return 'mcp';
+    const asked = this.requestKinds.get(callId);
+    if (asked && asked !== 'other') return asked;
+    const known = BUILT_IN_KINDS[tool.toLowerCase()];
+    if (known) return known;
+    return d.readOnly === true ? 'read' : 'other';
+  }
+
+  private toolComplete(d: Record<string, unknown>): AgentEvent[] {
+    const callId = str(d.toolCallId);
+    if (!callId) return [];
+    const ok = d.success === true;
+    const result = (d.result ?? {}) as Record<string, unknown>;
+    const error = (d.error ?? {}) as Record<string, unknown>;
+    const exitCode = (d.shellExecution as { exitCode?: unknown } | undefined)?.exitCode;
+    const output = str(result.detailedContent) ?? str(result.content) ?? '';
+    const out: AgentEvent[] = [
+      {
+        type: 'toolResult',
+        callId,
+        ok,
+        output,
+        ...(!ok ? { error: str(error.message) ?? 'The tool failed.' } : {}),
+        ...(typeof exitCode === 'number' ? { exitCode } : {}),
+      },
+    ];
+    const plan = this.proposed.get(callId) ?? [];
+    this.proposed.delete(callId);
+    this.requestKinds.delete(callId);
+    const planned = new Map(plan.map((f) => [pathKey(f.path), f]));
+    const reported = Array.isArray(d.fileEdits) ? (d.fileEdits as unknown[]) : [];
+    const edits: { path: string; op: 'create' | 'edit' | 'delete' }[] = [];
+    for (const r of reported) {
+      const x = r as { path?: unknown; kind?: unknown };
+      const p = str(x.path);
+      if (!p || !path.isAbsolute(p)) continue;
+      edits.push({ path: p, op: x.kind === 'create' ? 'create' : x.kind === 'delete' ? 'delete' : 'edit' });
+    }
+    if (!reported.length && ok) {
+      for (const f of plan) {
+        edits.push({ path: f.path, op: f.before === undefined ? 'create' : f.after === undefined ? 'delete' : 'edit' });
+      }
+    }
+    // The tool's own diff, when it is about a single file whose before-content is unknown.
+    const toolDiff = edits.length === 1 && looksLikeDiff(output) ? output : undefined;
+    for (const e of edits) {
+      const f = planned.get(pathKey(e.path));
+      const before = e.op === 'create' ? undefined : f?.before;
+      const after = e.op === 'delete' ? undefined : f?.after;
+      const unknown = before === undefined && e.op !== 'create';
+      out.push({
+        type: 'fileEdit',
+        callId,
+        path: e.path,
+        op: e.op,
+        phase: 'applied',
+        ...(before !== undefined ? { before } : {}),
+        ...(after !== undefined ? { after } : {}),
+        // Without the before-content a diff can't be built here: the tool's own, or none.
+        ...(unknown ? { diff: toolDiff ?? '' } : {}),
+      });
+    }
+    return out;
   }
 
   private announce(): AgentEvent[] {
@@ -181,6 +298,34 @@ export function mapSdkError(d: SdkErrorData): { code: AgentErrorCode; message: s
     };
   }
   return { code: 'unknown', message: `Copilot request failed. ${detail}`, retryable: true };
+}
+
+/** Fallback kinds of the runtime's built-in tools (seen: view, glob, apply_patch, powershell). */
+const BUILT_IN_KINDS: Record<string, ToolKind> = {
+  view: 'read',
+  read_file: 'read',
+  glob: 'search',
+  grep: 'search',
+  rg: 'search',
+  search: 'search',
+  apply_patch: 'edit',
+  edit: 'edit',
+  create: 'edit',
+  str_replace_editor: 'edit',
+  write_file: 'edit',
+  web_fetch: 'web',
+  fetch: 'web',
+};
+
+function titleOf(tool: string, kind: ToolKind, args: unknown): string {
+  const a = (args ?? {}) as Record<string, unknown>;
+  if (kind === 'shell') return str(a.description) || str(a.command) || `Run ${tool}`;
+  const target = str(a.path) ?? str(a.file_path) ?? str(a.pattern) ?? str(a.url);
+  return target ? `${tool} ${target}` : tool;
+}
+
+function looksLikeDiff(text: string): boolean {
+  return /^(diff |--- |\*\*\* Begin Patch)/m.test(text) && /^(@@|\*\*\* (Update|Add|Delete) File)/m.test(text);
 }
 
 function str(v: unknown): string | undefined {

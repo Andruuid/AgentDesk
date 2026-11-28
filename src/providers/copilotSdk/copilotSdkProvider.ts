@@ -15,11 +15,19 @@
 //   within 3 s; otherwise the registry falls back to vscode.lm and shows
 //   `unavailableReason()` (with the login command when not signed in).
 // - Telemetry is off (`COPILOT_TELEMETRY_DISABLED`, `telemetryEnabled: false`).
-// - Until S-36, tool permissions are decided by permissionPolicy.ts: reads
-//   inside the session folders are approved, everything else is rejected.
-// - Resume: the SDK's own session when it knows the id; otherwise (e.g. a
-//   session started on vscode.lm) a new SDK session gets the saved turns as
-//   context, with a notice. S-36 records `providerSessionId`.
+// - S-36: tool permissions go through permissionPolicy.ts and the
+//   session's PermissionBroker (`permissions`, so the chat adds the vault
+//   flagger): reads inside the session folders are approved by rule,
+//   writes / shell / web / MCP ask inline. The SDK's permission handler
+//   awaits the answer. Stop and dispose deny pending prompts.
+// - S-36: tool calls, shell output and applied file edits come from the
+//   event mapper; an approved write's planned before/after is handed to it,
+//   so the applied edit carries its pre-edit content.
+// - Resume: the SDK's own session (`providerSessionId` from the session's
+//   front-matter, else the session id: S-35 sessions use the SDK id as
+//   theirs) when it knows the id; otherwise (e.g. a session started on
+//   vscode.lm) a new SDK session gets the saved turns as context, with a
+//   notice, and its id becomes the new `providerSessionId`.
 // - `ask` (auto-titles, wrap-up) is delegated to vscode.lm when given, so
 //   it costs no SDK session.
 
@@ -35,6 +43,7 @@ import type {
   SessionEvent,
 } from '@microsoft/copilot-sdk';
 import { PathPolicy } from '../../core/agent/pathPolicy';
+import { PermissionBroker } from '../../core/agent/permissionBroker';
 import { promptWithAttachments } from '../../core/context/attachments';
 import { Emitter } from '../emitter';
 import type {
@@ -50,7 +59,7 @@ import type {
   StartSessionOptions,
 } from '../types';
 import { AUTO_MODEL, CopilotEventMapper } from './eventMapper';
-import { decidePermission, type SdkPermissionRequest } from './permissionPolicy';
+import { decidePermission, toolKind, type SdkPermissionRequest } from './permissionPolicy';
 
 type Sdk = typeof SdkModule;
 
@@ -177,7 +186,9 @@ export class CopilotSdkProvider implements AgentProvider {
     return this.open(opts, sessionId);
   }
 
-  private async open(opts: StartSessionOptions, resumeId?: string): Promise<AgentSession> {
+  /** `sessionId`: the AgentDesk session to resume (its SDK session is `opts.providerSessionId`, default the same id). */
+  private async open(opts: StartSessionOptions, sessionId?: string): Promise<AgentSession> {
+    const resumeId = sessionId ? (opts.providerSessionId ?? sessionId) : undefined;
     if (this.disposed) throw new Error('The Copilot SDK provider was shut down.');
     const client = await this.started();
     const policy = new PathPolicy({ readRoots: [opts.cwd, ...opts.extraReadDirs], writeRoots: [opts.cwd] });
@@ -218,7 +229,14 @@ export class CopilotSdkProvider implements AgentProvider {
     } else {
       session = await client.createSession(config());
     }
-    const wrapper = new CopilotSdkSession(resumeId ?? session.sessionId, session, policy, !!resumeId, notice);
+    const wrapper = new CopilotSdkSession(
+      sessionId ?? session.sessionId,
+      session,
+      policy,
+      opts.cwd,
+      !!sessionId,
+      notice,
+    );
     ref.wrapper = wrapper;
     for (const e of early) wrapper.onSdkEvent(e);
     return wrapper;
@@ -255,9 +273,13 @@ class CopilotSdkSession implements AgentSession {
   private readonly emitter = new Emitter<AgentEvent>();
   readonly events = this.emitter.event;
   private readonly mapper: CopilotEventMapper;
+  /** S-36: permission prompts of this session (the chat adds the vault flagger). */
+  readonly permissions: PermissionBroker;
+  /** S-36: the SDK's own id (front-matter `providerSessionId`). */
+  readonly providerSessionId: string;
   private _status: SessionStatus = 'idle';
   private turn = 0;
-  private requests = 0;
+  private ruled = 0;
   private turnEnd: (() => void) | undefined;
   private abortTimer: NodeJS.Timeout | undefined;
   private pendingModel: string | undefined;
@@ -267,10 +289,13 @@ class CopilotSdkSession implements AgentSession {
     readonly sessionId: string,
     private readonly sdk: CopilotSession,
     private readonly policy: PathPolicy,
+    private readonly cwd: string,
     resumed: boolean,
     private startNotice: string | undefined,
   ) {
     this.mapper = new CopilotEventMapper(sessionId, resumed);
+    this.providerSessionId = sdk.sessionId;
+    this.permissions = new PermissionBroker({ emit: (e) => this.emitter.fire(e), idPrefix: sessionId });
   }
 
   /** Every SDK event of this session (registered through `events.onEvent` at creation). */
@@ -308,17 +333,31 @@ class CopilotSdkSession implements AgentSession {
     if (model !== this.mapper.currentModel) this.pendingModel = model;
   }
 
-  /** S-35: decided by rule, no prompt (S-36 adds prompts), so there is nothing to answer. */
-  respond(_requestId: string, _decision: PermissionDecision): void {}
+  respond(requestId: string, decision: PermissionDecision): void {
+    this.permissions.respond(requestId, decision);
+  }
 
+  /** The SDK's permission handler: rule or inline prompt (the SDK waits for the answer). */
   async onPermission(req: PermissionRequest): Promise<PermissionRequestResult> {
-    const requestId = `${this.sessionId}:p${++this.requests}`;
-    const { result, event } = await decidePermission(req as SdkPermissionRequest, this.policy, requestId);
-    this.emitter.fire(event);
+    if (this.disposed) return { kind: 'reject', feedback: 'The AgentDesk session was closed.' };
+    const r = req as SdkPermissionRequest;
+    this.mapper.noteRequestKind(r.toolCallId, toolKind(r.kind));
+    const { result, proposed } = await decidePermission(r, {
+      policy: this.policy,
+      cwd: this.cwd,
+      ask: (q) => this.permissions.request(q),
+      emit: (e) => {
+        if (!this.disposed) this.emitter.fire(e);
+      },
+      nextId: () => `${this.sessionId}:r${++this.ruled}`,
+    });
+    if (proposed) this.mapper.noteProposed(r.toolCallId, proposed);
     return result;
   }
 
   async abort(): Promise<void> {
+    // Stop answers open prompts with deny, so the SDK can end the turn.
+    this.permissions.cancelPending();
     if (!this.mapper.turnRunning) return;
     try {
       await this.sdk.abort();
@@ -331,6 +370,8 @@ class CopilotSdkSession implements AgentSession {
 
   async dispose(): Promise<void> {
     clearTimeout(this.abortTimer);
+    // Panel closed: a pending prompt resolves as denied.
+    this.permissions.dispose();
     if (this.mapper.turnRunning) await this.sdk.abort().catch(() => undefined);
     this.disposed = true;
     await this.sdk.disconnect().catch(() => undefined);
@@ -354,14 +395,14 @@ class CopilotSdkSession implements AgentSession {
   }
 }
 
-/** The appended system message: AgentDesk's context, the read-only rule, and (replay) the saved turns. */
+/** The appended system message: AgentDesk's context, the approval rule, and (replay) the saved turns. */
 function systemText(opts: StartSessionOptions, history?: readonly HistoryTurn[]): string {
   const extra = opts.extraReadDirs.length
     ? ` You may also read the work item's context folders: ${opts.extraReadDirs.join(', ')}.`
     : '';
   const parts = [
     opts.systemContext.trim(),
-    `The session folder is ${opts.cwd}.${extra} In this version you can read files there; edits, shell commands and web requests are turned off, so describe changes instead of making them.`,
+    `The session folder is ${opts.cwd}.${extra} You can read files there. File edits, shell commands and web requests need the user's approval in AgentDesk; make changes in the session folder, and never write into the context folders.`,
   ];
   if (history?.length) {
     const lines = history.map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text}`);

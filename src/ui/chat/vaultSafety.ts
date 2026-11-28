@@ -4,13 +4,16 @@
 // - Permission prompts: a flagger on the session's PermissionBroker
 //   (`AgentSession.permissions`) flags a write into the vault, a shell
 //   command naming a vault path, and content that matches a vault context
-//   file (vaultLeakDetector.ts). The broker shows the reason in red and
+//   file (vaultLeakDetector.ts); S-36: also a request whose further `paths`
+//   (multi-file edits, the paths an SDK found in a shell command) are in the
+//   vault. The broker shows the reason in red and
 //   never lets "Always" approve a flagged request. The content check awaits
 //   the background fingerprint refresh (vaultFingerprints.ts).
 // - Per-turn git check (turnChanges.ts): before each message goes to the
 //   session (`beforeSend`) the repo's dirty files are recorded; at turn end
 //   (done / error) every file new or changed during the turn — except those
-//   the agent reported with an applied `fileEdit` — is added to files
+//   the agent reported with an applied `fileEdit` that carried its
+//   before-content (S-36) — is added to files
 //   touched with a `git HEAD` baseline (source `git`; untracked = new), and
 //   one whose content matches a vault context file gets a red "vault
 //   content copied to <path>" notice with Delete File (to the trash) and
@@ -28,7 +31,7 @@ import {
   type TurnSnapshot,
 } from '../../core/git/turnChanges';
 import { MAX_FINGERPRINT_BYTES, type VaultFingerprints } from '../../core/safety/vaultFingerprints';
-import { checkContent, checkWrite, flagReason } from '../../core/safety/vaultLeakDetector';
+import { checkContent, checkWrite, flagReason, isInVault } from '../../core/safety/vaultLeakDetector';
 import type { BaselineInput, BaselineSource } from '../../core/session/snapshotStore';
 import { NEW_FILE } from '../../core/session/snapshotStore';
 import { pathKey } from '../../core/vault/sessionRepo';
@@ -83,10 +86,25 @@ export class VaultSafetyModule implements ChatModule {
   /** The flag of one permission request (sync for path / command, async for content). */
   flag(r: Readonly<PermissionRequest>): string | undefined | Promise<string | undefined> {
     const o = { vaultRoot: this.d.vaultRoot(), platform: this.d.platform, home: this.d.home };
-    const quick = flagReason(checkWrite({ path: r.path, command: r.command }, o));
+    const quick =
+      flagReason(checkWrite({ path: r.path, command: r.command }, o)) ?? this.pathsFlag(r, o.vaultRoot, o.platform);
     if (quick || r.content === undefined) return quick;
     const content = r.content;
     return this.d.fingerprints.current().then((index) => flagReason(checkWrite({ content }, { ...o, index })));
+  }
+
+  /**
+   * S-36: the request's further paths (multi-file edits; the paths an SDK
+   * found in a shell command): a vault path flags it.
+   */
+  private pathsFlag(
+    r: Readonly<PermissionRequest>,
+    vaultRoot: string,
+    platform: NodeJS.Platform | undefined,
+  ): string | undefined {
+    const hit = r.paths?.some((p) => isInVault(p, vaultRoot, platform));
+    if (!hit) return undefined;
+    return r.kind === 'shell' ? 'names a vault path' : 'writes into the vault';
   }
 
   beforeSend(): Promise<void> | undefined {
@@ -103,8 +121,12 @@ export class VaultSafetyModule implements ChatModule {
   }
 
   onEvent(e: AgentEvent): void {
-    if (e.type === 'fileEdit' && e.phase === 'applied') this.reported.add(pathKey(e.path));
-    else if (e.type === 'done' || e.type === 'error') {
+    // S-36: an edit reported only afterwards (no before-content, e.g. a
+    // Copilot SDK write it approved itself) stays in the git check, so its
+    // content is still checked for vault copies; files touched dedupes it.
+    if (e.type === 'fileEdit' && e.phase === 'applied') {
+      if (e.before !== undefined || e.op === 'create') this.reported.add(pathKey(e.path));
+    } else if (e.type === 'done' || e.type === 'error') {
       const snap = this.snapshot;
       this.snapshot = undefined;
       if (snap) this.checked = this.checkTurn(snap);

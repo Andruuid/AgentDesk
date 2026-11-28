@@ -14,8 +14,10 @@
 //   One entry per file (compared with `pathKey`, case-insensitive on
 //   Windows). `"new"` = the file did not exist before the session touched
 //   it: its diff is against empty. `source` says where the baseline came
-//   from: `edit` (the before-content of the first edit); S-36 adds `git`
-//   (`git HEAD`) for providers that report no before-content.
+//   from: `edit` (the before-content of the first edit) or, S-36, `git`
+//   (`git HEAD`, core/git/headBaseline.ts) for writes reported only
+//   afterwards or made through a shell (S-24's per-turn check); the diff
+//   title says which.
 // - `blobs/<sha256>.txt`: the exact before-text (UTF-8), content-addressed
 //   within the session, so equal baselines are stored once. A blob is
 //   written before the index entry that names it.
@@ -42,7 +44,8 @@ export type BaselineInput = { readonly text: string } | typeof NEW_FILE;
 
 export type BaselineSource = 'edit' | 'git';
 
-export type Baseline = { kind: 'new' } | { kind: 'text'; text: string };
+/** S-36: `source` says where it came from (`edit` = before the session's first edit; `git` = `git HEAD`). */
+export type Baseline = { kind: 'new'; source: BaselineSource } | { kind: 'text'; text: string; source: BaselineSource };
 
 export interface SnapshotEntry {
   /** Absolute path of the touched file. */
@@ -151,10 +154,12 @@ export class SnapshotStore {
     const key = pathKey(file, this.platform);
     const entry = (await this.load(dir)).find((e) => pathKey(e.path, this.platform) === key);
     if (!entry) return undefined;
-    if (entry.baseline === NEW_FILE) return { kind: 'new' };
+    // Older or unknown sources read as `edit`.
+    const source: BaselineSource = entry.source === 'git' ? 'git' : 'edit';
+    if (entry.baseline === NEW_FILE) return { kind: 'new', source };
     if (!/^[0-9a-f]{64}$/.test(entry.baseline)) return undefined;
     const text = await this.fs.readText(this.blobPath(dir, entry.baseline));
-    return text === undefined ? undefined : { kind: 'text', text };
+    return text === undefined ? undefined : { kind: 'text', text, source };
   }
 
   /** The files with a baseline, in recording order. */

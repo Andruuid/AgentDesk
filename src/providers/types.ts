@@ -123,6 +123,12 @@ export interface AgentSession {
    * PermissionBroker expose it here.
    */
   readonly permissions?: { addFlagger(flagger: PermissionFlagger): Disposable };
+  /**
+   * Optional (S-36): the SDK's own session id, when it differs from
+   * `sessionId` or the provider resumes by it. The chat stores it in the
+   * session's front-matter (`providerSessionId`) and passes it back on resume.
+   */
+  readonly providerSessionId?: string;
 }
 
 /** One model a provider offers (S-20 model picker). */
@@ -152,6 +158,8 @@ export interface StartSessionOptions {
    * resume by their own session id may ignore them.
    */
   history?: readonly HistoryTurn[];
+  /** S-36: the SDK session to resume (front-matter `providerSessionId`); default: the session id. */
+  providerSessionId?: string;
 }
 
 export interface AskOptions {

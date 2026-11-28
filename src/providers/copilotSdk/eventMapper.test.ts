@@ -1,5 +1,6 @@
 // Event shapes recorded from @microsoft/copilot-sdk 2.0.4 (S-35 manual run)
 // and the S-00 notes (docs/provider-events.md); ids shortened.
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CopilotEventMapper, mapSdkError, type SdkEvent } from './eventMapper';
 
@@ -115,6 +116,7 @@ describe('CopilotEventMapper', () => {
     ]);
     expect(out).toEqual([
       { type: 'message', messageId: 'c1', text: 'Reading the file.' },
+      { type: 'toolCall', callId: 'x', tool: 'view', kind: 'read', title: 'view', input: {} },
       { type: 'reasoningDelta', messageId: 'r1', text: 'think' },
       { type: 'message', messageId: 'f1', text: 'Done.' },
       { type: 'done', reason: 'completed', text: 'Done.' },
@@ -166,5 +168,142 @@ describe('mapSdkError', () => {
       retryable: true,
     });
     expect(mapSdkError({}).message).toBe('Copilot request failed. Copilot reported an error.');
+  });
+
+  describe('tools and file edits (S-36)', () => {
+    const file = path.resolve('/work/repo/src/a.ts');
+
+    it('maps a shell call by its shape, live output and the result with exit code', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      const out = run(m, [
+        ev('tool.execution_start', {
+          toolCallId: 'c1',
+          toolName: 'powershell',
+          arguments: { command: 'git status --short', description: 'Show status' },
+          shellToolInfo: { possiblePaths: [], hasWriteFileRedirection: false },
+        }),
+        ev('tool.shell_output', { toolCallId: 'c1', text: ' M a.ts\n', sequence: 0 }),
+        ev('tool.shell_output', { toolCallId: 'c1', text: 'oops', stream: 'stderr', sequence: 1 }),
+        ev('tool.execution_partial_result', { toolCallId: 'c1', partialOutput: ' M a.ts' }),
+        ev('tool.execution_complete', {
+          toolCallId: 'c1',
+          success: true,
+          result: { content: ' M a.ts', detailedContent: ' M a.ts\n<exited with exit code 0>' },
+          shellExecution: { exitCode: 0 },
+        }),
+      ]);
+      expect(out).toEqual([
+        {
+          type: 'toolCall',
+          callId: 'c1',
+          tool: 'powershell',
+          kind: 'shell',
+          title: 'Show status',
+          input: { command: 'git status --short', description: 'Show status' },
+        },
+        { type: 'toolOutput', callId: 'c1', stream: 'stdout', text: ' M a.ts\n' },
+        { type: 'toolOutput', callId: 'c1', stream: 'stderr', text: 'oops' },
+        { type: 'toolResult', callId: 'c1', ok: true, output: ' M a.ts\n<exited with exit code 0>', exitCode: 0 },
+      ]);
+    });
+
+    it('takes the kind from the permission request before the tool name; MCP by its server', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      m.noteRequestKind('c2', 'edit');
+      const [a] = m.map(ev('tool.execution_start', { toolCallId: 'c2', toolName: 'some_new_writer' }));
+      expect(a).toMatchObject({ type: 'toolCall', kind: 'edit' });
+      const [b] = m.map(
+        ev('tool.execution_start', { toolCallId: 'c3', toolName: 'view', mcpServerName: 'github', mcpToolName: 'x' }),
+      );
+      expect(b).toMatchObject({ kind: 'mcp' });
+      const [c] = m.map(ev('tool.execution_start', { toolCallId: 'c4', toolName: 'unknown', readOnly: true }));
+      expect(c).toMatchObject({ kind: 'read' });
+    });
+
+    it('a denied call ends with the SDK error message', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      const out = m.map(
+        ev('tool.execution_complete', {
+          toolCallId: 'c1',
+          success: false,
+          error: { message: 'The user rejected this tool call. User feedback: no' },
+        }),
+      );
+      expect(out).toEqual([
+        {
+          type: 'toolResult',
+          callId: 'c1',
+          ok: false,
+          output: '',
+          error: 'The user rejected this tool call. User feedback: no',
+        },
+      ]);
+    });
+
+    it('a write reported beforehand: the applied edit carries the planned before-content', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      m.noteProposed('w1', [{ path: file, before: 'old\n', after: 'new\n' }]);
+      const out = run(m, [
+        ev('tool.execution_start', { toolCallId: 'w1', toolName: 'apply_patch', arguments: {} }),
+        ev('tool.execution_complete', {
+          toolCallId: 'w1',
+          success: true,
+          result: { content: 'Modified 1 file(s)', detailedContent: '--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n' },
+          fileEdits: [{ path: file, kind: 'edit' }],
+        }),
+      ]);
+      expect(out.at(-1)).toEqual({
+        type: 'fileEdit',
+        callId: 'w1',
+        path: file,
+        op: 'edit',
+        phase: 'applied',
+        before: 'old\n',
+        after: 'new\n',
+      });
+    });
+
+    it('a write reported only afterwards: no before-content (git HEAD baseline), the tool diff kept', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      const diff = '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
+      const out = m.map(
+        ev('tool.execution_complete', {
+          toolCallId: 'w2',
+          success: true,
+          result: { content: 'ok', detailedContent: diff },
+          fileEdits: [
+            { path: file, kind: 'edit' },
+            { path: 'relative/ignored.ts', kind: 'edit' },
+          ],
+        }),
+      );
+      expect(out.slice(1)).toEqual([
+        { type: 'fileEdit', callId: 'w2', path: file, op: 'edit', phase: 'applied', diff },
+      ]);
+    });
+
+    it('falls back to the approved plan when the SDK reports no fileEdits; creates keep no before', () => {
+      const m = new CopilotEventMapper('s1', false);
+      m.beginTurn();
+      const n = path.resolve('/work/repo/new.ts');
+      m.noteProposed('w3', [{ path: n, after: 'x' }]);
+      const out = m.map(ev('tool.execution_complete', { toolCallId: 'w3', success: true, result: { content: '' } }));
+      expect(out.slice(1)).toEqual([
+        { type: 'fileEdit', callId: 'w3', path: n, op: 'create', phase: 'applied', after: 'x' },
+      ]);
+      // A failed call with a plan and no fileEdits reports nothing.
+      m.noteProposed('w4', [{ path: n, before: 'x', after: 'y' }]);
+      expect(m.map(ev('tool.execution_complete', { toolCallId: 'w4', success: false })).slice(1)).toEqual([]);
+    });
+
+    it('drops tool events outside a turn', () => {
+      const m = new CopilotEventMapper('s1', true);
+      expect(m.map(ev('tool.execution_start', { toolCallId: 'old', toolName: 'view' }))).toEqual([]);
+    });
   });
 });

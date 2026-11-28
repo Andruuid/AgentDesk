@@ -58,6 +58,7 @@ import { MentionsModule } from '../chat/mentions';
 import { WrapUpModule } from '../chat/wrapUp';
 import { findCwdFiles } from '../chat/fileSearch';
 import { runGit } from '../../core/git/gitExec';
+import { headBaselineOf } from '../../core/git/headBaseline';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
 import { contextDir } from '../../core/vault/contextRepo';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
@@ -298,6 +299,7 @@ async function openSession(s: Services, arg?: SessionNode | string): Promise<Cha
         systemContext: place.systemContext,
         model: choice.model,
         history: historyFromTurns(parsed.turns),
+        ...(meta.providerSessionId ? { providerSessionId: meta.providerSessionId } : {}),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -325,6 +327,10 @@ function openPanel(
 ): ChatController {
   const { ctx } = s;
   const { doc, session, provider } = o;
+  // S-36: the SDK's own session id goes into the front-matter (written at the next save), so a reopen resumes it.
+  if (session?.providerSessionId && doc.meta.providerSessionId !== session.providerSessionId) {
+    doc.meta.providerSessionId = session.providerSessionId;
+  }
   const panel = ChatPanel.create({ extension: ctx.extension, log: ctx.log, editors: s.editors, title: doc.meta.title });
   const controller = new ChatController({
     panel,
@@ -344,6 +350,7 @@ function openPanel(
     view: controller,
     open: (file, label) => openTouchedFile(snapshots, doc.meta.id, file, label),
     log: ctx.log,
+    headBaseline: (file) => headBaselineOf(file, runGit),
   });
   controller.register(filesTouched);
   if (session) {
