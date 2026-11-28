@@ -11,6 +11,7 @@
 // (chat/chatHeaderInfo.ts, chat/modelChoice.ts).
 // S-21: every live panel gets the status module (chat/sessionStatus.ts); a
 // session live in another window opens read-only with a notice.
+// S-22: every live panel gets the permissions module (chat/permissions.ts).
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -36,6 +37,7 @@ import { chooseModel, ModelChoiceModule } from '../chat/modelChoice';
 import { inboxPlace, itemPlace, type SessionPlace } from '../chat/sessionContext';
 import { LastEditorTracker } from '../chat/insertAtCursor';
 import { editClosedSession, historyItems, SessionPersistence } from '../chat/sessionPersistence';
+import { PermissionsModule } from '../chat/permissions';
 import { SessionStatusModule } from '../chat/sessionStatus';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
 import { InboxNode } from '../tree/nodes/inboxNode';
@@ -282,6 +284,7 @@ function openPanel(
     controller.register(persistence);
     const status = new SessionStatusModule(doc, ctx.statusBus, persistence, controller);
     controller.register(status);
+    controller.register(new PermissionsModule(session, controller));
     const registration = ctx.openSessions.add({
       sessionId: doc.meta.id,
       get file() {

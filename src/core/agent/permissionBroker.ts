@@ -1,0 +1,147 @@
+// Permission broker (S-22). Pure and provider-agnostic: the vscode.lm tool
+// loop uses it now; the Copilot SDK (`onPermissionRequest`, S-36) and
+// Claude (`canUseTool`, S-38) providers await `request()` from their SDK
+// callbacks the same way.
+//
+// - `request()` emits a `permission` event and returns a promise that
+//   resolves when `respond(requestId, decision)` is called (the session's
+//   `AgentSession.respond`).
+// - "Always for this session" (`allowAlways`) adds a rule **per tool kind**
+//   (`edit`, `shell`, …, see `ToolKind`), not per tool name: SDK tool names
+//   are not stable (`Bash` / `PowerShell` / `powershell`, see
+//   docs/provider-events.md finding 5), and "allow edits for this session"
+//   is what both SDKs offer. A later request of that kind resolves at once
+//   with `permissionResolved { by: 'rule' }` and no `permission` event (so
+//   the session never flips to `needs-input`).
+// - Flagged requests (S-24 hook, `addFlagger`): a flagger returns a reason
+//   (e.g. "writes into the vault"); the request then carries `flag`, gets
+//   `canAlwaysAllow: false`, is never approved by a rule, and an
+//   `allowAlways` answer counts as a one-time `allow` (no rule is added).
+// - `cancelPending()` (Stop) and `dispose()` (panel closed) resolve every
+//   pending request as `deny`; after dispose every request is denied at once.
+
+import type { AgentEvent, Disposable, PermissionDecision, ToolKind } from '../../providers/types';
+
+export interface PermissionRequest {
+  kind: ToolKind;
+  /** The provider's tool name (shown, not used for rules). */
+  tool: string;
+  title: string;
+  callId?: string;
+  detail?: string;
+  path?: string;
+  command?: string;
+  diff?: string;
+  /** Whether "Always" may be offered (an SDK may say no). Default true. */
+  canAlwaysAllow?: boolean;
+  /** Proposed content, for flaggers that compare it with vault files (S-24). Not emitted. */
+  content?: string;
+}
+
+/** S-24: returns why a request must be approved individually, or undefined. */
+export type PermissionFlagger = (request: Readonly<PermissionRequest>) => string | undefined;
+
+export interface PermissionBrokerOptions {
+  emit(e: AgentEvent): void;
+  /** Request id prefix (the session id), so ids are unique across sessions. */
+  idPrefix?: string;
+}
+
+interface Pending {
+  kind: ToolKind;
+  flagged: boolean;
+  resolve(decision: PermissionDecision): void;
+}
+
+export class PermissionBroker implements Disposable {
+  private readonly pending = new Map<string, Pending>();
+  private readonly alwaysKinds = new Set<ToolKind>();
+  private readonly flaggers = new Set<PermissionFlagger>();
+  private next = 0;
+  private disposed = false;
+
+  constructor(private readonly o: PermissionBrokerOptions) {}
+
+  /** Ids of requests waiting for an answer, oldest first. */
+  get pendingIds(): string[] {
+    return [...this.pending.keys()];
+  }
+
+  /** Tool kinds approved with "Always" in this session. */
+  get alwaysAllowed(): ReadonlySet<ToolKind> {
+    return this.alwaysKinds;
+  }
+
+  addFlagger(flagger: PermissionFlagger): Disposable {
+    this.flaggers.add(flagger);
+    return { dispose: () => this.flaggers.delete(flagger) };
+  }
+
+  /** Asks the user; resolves with `allow`, `allowAlways` or `deny`. */
+  request(r: PermissionRequest): Promise<PermissionDecision> {
+    if (this.disposed) return Promise.resolve('deny');
+    const requestId = `${this.o.idPrefix ?? 'perm'}:p${++this.next}`;
+    const flag = this.flagOf(r);
+    if (!flag && this.alwaysKinds.has(r.kind)) {
+      this.o.emit({
+        type: 'permissionResolved',
+        requestId,
+        decision: 'allow',
+        by: 'rule',
+        kind: r.kind,
+        title: r.title,
+        ...(r.path ? { path: r.path } : {}),
+        ...(r.command ? { command: r.command } : {}),
+      });
+      return Promise.resolve('allow');
+    }
+    return new Promise<PermissionDecision>((resolve) => {
+      this.pending.set(requestId, { kind: r.kind, flagged: !!flag, resolve });
+      this.o.emit({
+        type: 'permission',
+        requestId,
+        ...(r.callId ? { callId: r.callId } : {}),
+        kind: r.kind,
+        title: r.title,
+        ...(r.detail ? { detail: r.detail } : {}),
+        ...(r.path ? { path: r.path } : {}),
+        ...(r.command ? { command: r.command } : {}),
+        ...(r.diff ? { diff: r.diff } : {}),
+        canAlwaysAllow: !flag && (r.canAlwaysAllow ?? true),
+        ...(flag ? { flag } : {}),
+      });
+    });
+  }
+
+  /** Answers a pending request. Returns false for an unknown or already answered id. */
+  respond(requestId: string, decision: PermissionDecision): boolean {
+    const p = this.pending.get(requestId);
+    if (!p) return false;
+    this.pending.delete(requestId);
+    const effective: PermissionDecision = decision === 'allowAlways' && p.flagged ? 'allow' : decision;
+    if (effective === 'allowAlways') this.alwaysKinds.add(p.kind);
+    this.o.emit({ type: 'permissionResolved', requestId, decision: effective, by: 'user' });
+    p.resolve(effective);
+    return true;
+  }
+
+  /** Denies every pending request (Stop). */
+  cancelPending(): void {
+    for (const id of [...this.pending.keys()]) this.respond(id, 'deny');
+  }
+
+  /** Panel closed: pending requests resolve as denied, later ones are denied at once. */
+  dispose(): void {
+    this.cancelPending();
+    this.disposed = true;
+    this.alwaysKinds.clear();
+  }
+
+  private flagOf(r: PermissionRequest): string | undefined {
+    for (const f of this.flaggers) {
+      const reason = f(r);
+      if (reason) return reason;
+    }
+    return undefined;
+  }
+}

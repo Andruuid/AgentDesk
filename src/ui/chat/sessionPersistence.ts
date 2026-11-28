@@ -17,7 +17,7 @@ import { readSession, SessionFileWriter, type SavedFile } from '../../core/vault
 import { VaultWriteError, type VaultWriteDeps } from '../../core/vault/vaultWriter';
 import { VaultLockedError } from '../../core/vault/writeLock';
 import type { AgentEvent, AgentProvider } from '../../providers/types';
-import type { HistoryItem } from '../../shared/protocol/chat';
+import { clampText, type HistoryItem, type ToolView } from '../../shared/protocol/chat';
 import type { ChatModule } from './chatController';
 
 const TITLE_TIMEOUT_MS = 20_000;
@@ -177,7 +177,34 @@ export function historyItems(turns: readonly Turn[]): HistoryItem[] {
     if (t.kind === 'user') out.push({ role: 'user', text: t.text });
     else if (t.kind === 'assistant') out.push({ role: 'assistant', text: t.text });
     else if (t.kind === 'notice') out.push({ role: 'notice', text: t.text, level: t.level });
-    // tool / shell / fileEdit / permission turns get their own views in S-22/S-23.
+    else if (t.kind === 'tool') {
+      const tool: ToolView = {
+        callId: t.callId,
+        tool: t.tool,
+        kind: t.toolKind,
+        title: t.title,
+        ok: t.ok,
+        output: clampText(t.output),
+        ...(t.error ? { error: t.error } : {}),
+      };
+      out.push({ role: 'tool', text: t.title, tool });
+    } else if (t.kind === 'shell') {
+      const tool: ToolView = {
+        callId: t.callId,
+        tool: 'shell',
+        kind: 'shell',
+        title: t.command,
+        ok: t.exitCode === undefined || t.exitCode === 0,
+        output: clampText(t.output),
+      };
+      out.push({ role: 'tool', text: t.command, tool });
+    } else if (t.kind === 'permission') {
+      out.push({ role: 'permission', text: t.title, permission: { decision: t.decision, by: t.by } });
+    } else if (t.kind === 'fileEdit') {
+      const verb = t.op === 'create' ? 'Created' : t.op === 'delete' ? 'Deleted' : 'Edited';
+      out.push({ role: 'notice', level: 'info', text: `${verb} ${t.path}` });
+    }
+    // S-23 replaces the fileEdit line with files-touched chips.
   }
   return out;
 }

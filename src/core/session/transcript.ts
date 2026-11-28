@@ -5,17 +5,35 @@
 //
 // Mapped today: user messages, the final assistant `message`, `notice`, and
 // `done` (aborted → "Stopped." notice) / `error` (error notice). Deltas,
-// `status` and `usage` never reach the transcript. S-22/S-23/S-35–S-38 add
-// tool, shell, fileEdit and permission turns here.
+// `status` and `usage` never reach the transcript.
+// S-22: `toolCall` opens a `tool` turn (a `shell` turn for kind `shell`)
+// that its `toolResult` completes with the full output, so a tool's
+// permission and file edit come after it; a call with no result by turn
+// end is recorded as not finished. `permission` + `permissionResolved`
+// (or a rule's `permissionResolved` alone) → a `permission` turn.
+// `fileEdit` with `phase: 'applied'` → a `fileEdit` turn with a unified
+// diff (built from before/after when the provider gives none).
 
-import type { AgentEvent, HistoryTurn } from '../../providers/types';
-import type { AssistantTurn, SessionDocument, Turn } from './sessionFile';
+import { unifiedDiff } from '../agent/unifiedDiff';
+import type { AgentEvent, HistoryTurn, ToolKind } from '../../providers/types';
+import type { AssistantTurn, SessionDocument, ShellTurn, ToolTurn, Turn } from './sessionFile';
 
 export const STOPPED_TEXT = 'Stopped.';
+export const UNFINISHED_TOOL_TEXT = 'The tool did not finish.';
+
+interface PendingPermission {
+  kind: ToolKind;
+  title: string;
+  path?: string;
+  command?: string;
+}
 
 export class TranscriptRecorder {
   /** Assistant turns of the running turn, by provider message id. */
   private readonly assistantByMessage = new Map<string, AssistantTurn>();
+  /** Tool / shell turns of the running turn waiting for their result, by call id. */
+  private readonly toolByCall = new Map<string, ToolTurn | ShellTurn>();
+  private readonly permissionByRequest = new Map<string, PendingPermission>();
 
   constructor(
     readonly doc: SessionDocument,
@@ -59,6 +77,64 @@ export class TranscriptRecorder {
           at: this.stamp(),
         });
         return undefined;
+      case 'toolCall':
+        this.toolCall(e);
+        return undefined;
+      case 'toolResult': {
+        const turn = this.toolByCall.get(e.callId);
+        if (!turn) return undefined;
+        this.toolByCall.delete(e.callId);
+        turn.output = e.output;
+        if (turn.kind === 'tool') {
+          turn.ok = e.ok;
+          if (e.error) turn.error = e.error;
+        } else if (e.exitCode !== undefined) turn.exitCode = e.exitCode;
+        return undefined;
+      }
+      case 'permission':
+        this.permissionByRequest.set(e.requestId, {
+          kind: e.kind,
+          title: e.title,
+          ...(e.path ? { path: e.path } : {}),
+          ...(e.command ? { command: e.command } : {}),
+        });
+        return undefined;
+      case 'permissionResolved': {
+        const asked = this.permissionByRequest.get(e.requestId);
+        this.permissionByRequest.delete(e.requestId);
+        const what = asked ?? { kind: e.kind ?? 'other', title: e.title ?? '', path: e.path, command: e.command };
+        this.push({
+          kind: 'permission',
+          requestId: e.requestId,
+          toolKind: what.kind,
+          title: what.title,
+          ...(what.path ? { path: what.path } : {}),
+          ...(what.command ? { command: what.command } : {}),
+          decision: e.decision,
+          by: e.by,
+          at: this.stamp(),
+        });
+        return undefined;
+      }
+      case 'fileEdit':
+        if (e.phase !== 'applied') return undefined;
+        this.push({
+          kind: 'fileEdit',
+          ...(e.callId ? { callId: e.callId } : {}),
+          path: e.path,
+          op: e.op,
+          diff:
+            e.diff ??
+            unifiedDiff(
+              e.op === 'create' ? undefined : (e.before ?? ''),
+              e.op === 'delete' ? undefined : (e.after ?? ''),
+              {
+                path: e.path,
+              },
+            ),
+          at: this.stamp(),
+        });
+        return undefined;
       case 'done':
         if (e.reason === 'aborted')
           this.push({ kind: 'notice', level: 'info', code: 'aborted', text: STOPPED_TEXT, at: this.stamp() });
@@ -71,8 +147,35 @@ export class TranscriptRecorder {
     }
   }
 
+  private toolCall(e: Extract<AgentEvent, { type: 'toolCall' }>): void {
+    const at = this.stamp();
+    const command = (e.input as { command?: unknown } | null | undefined)?.command;
+    const turn: ToolTurn | ShellTurn =
+      e.kind === 'shell' && typeof command === 'string'
+        ? { kind: 'shell', callId: e.callId, command, output: '', at }
+        : {
+            kind: 'tool',
+            callId: e.callId,
+            tool: e.tool,
+            toolKind: e.kind,
+            title: e.title,
+            ...(e.input !== undefined ? { input: e.input } : {}),
+            ok: false,
+            output: '',
+            at,
+          };
+    this.toolByCall.set(e.callId, turn);
+    this.push(turn);
+  }
+
   private endTurn(status: string): 'turnEnd' {
     this.assistantByMessage.clear();
+    for (const turn of this.toolByCall.values()) {
+      if (turn.kind === 'tool') turn.error = UNFINISHED_TOOL_TEXT;
+      else turn.output ||= UNFINISHED_TOOL_TEXT;
+    }
+    this.toolByCall.clear();
+    this.permissionByRequest.clear();
     this.doc.meta.status = status;
     this.doc.meta.updated = this.stamp();
     return 'turnEnd';
