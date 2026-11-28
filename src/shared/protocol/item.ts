@@ -139,6 +139,8 @@ export const itemWebviewToHostSchema = z.discriminatedUnion('type', [
    * without, the item's last session resumes.
    */
   z.strictObject({ type: z.literal('continue') }),
+  /** "New Session" in the Sessions section: start a chat in this item. */
+  z.strictObject({ type: z.literal('newSession') }),
   /** S-26: a files-touched row clicked; the host checks the path is listed and opens the latest session's diff. */
   z.strictObject({ type: z.literal('openTouchedFile'), path: filePath }),
   /** "Edit Notes": open `item.md` in a text editor. */

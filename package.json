@@ -345,12 +345,12 @@
         },
         {
           "command": "agentdesk.newSession",
-          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox)$/",
+          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
           "group": "inline@1"
         },
         {
           "command": "agentdesk.newSession",
-          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox)$/",
+          "when": "view == agentdesk.tree && viewItem =~ /^(item|inbox|today.item)$/",
           "group": "1_create@1"
         },
         {

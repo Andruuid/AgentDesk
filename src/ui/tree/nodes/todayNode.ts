@@ -107,6 +107,11 @@ export class TodayItemNode implements AgentDeskNode {
     private readonly projectName?: string,
   ) {}
 
+  /** Lets "New Session" (a `{ itemId }` request) work from the Today row. */
+  get itemId(): string {
+    return this.entry.item.id;
+  }
+
   toTreeItem(): vscode.TreeItem {
     const item = new ItemNode(this.entry.item, this.phases, this.labels).toTreeItem();
     item.collapsibleState = vscode.TreeItemCollapsibleState.None;

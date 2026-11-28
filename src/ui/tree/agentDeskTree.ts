@@ -111,10 +111,14 @@ export class AgentDeskTree implements vscode.TreeDataProvider<AgentDeskNode>, vs
         this.log.error(`Tree: decorating a ${node.kind} node failed`, err);
       }
     }
-    if (item.collapsibleState === undefined) {
-      item.collapsibleState = this.providers.get(node.kind)?.length
-        ? vscode.TreeItemCollapsibleState.Collapsed
-        : vscode.TreeItemCollapsibleState.None;
+    // `new vscode.TreeItem(label)` defaults collapsibleState to None, not
+    // undefined, so "unset" and None look the same here: any kind with a
+    // registered child provider gets an expand arrow unless the node chose
+    // Expanded itself.
+    if (this.providers.get(node.kind)?.length) {
+      if (!item.collapsibleState) item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+    } else if (item.collapsibleState === undefined) {
+      item.collapsibleState = vscode.TreeItemCollapsibleState.None;
     }
     return item;
   }

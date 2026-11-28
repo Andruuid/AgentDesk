@@ -242,6 +242,9 @@ export class ItemPanel implements vscode.Disposable {
       case 'continue':
         void vscode.commands.executeCommand(CONTINUE_ITEM_COMMAND, this.itemId);
         return;
+      case 'newSession':
+        void vscode.commands.executeCommand('agentdesk.newSession', { itemId: this.itemId });
+        return;
       case 'openTouchedFile':
         void this.openTouched(msg.path);
         return;

@@ -76,7 +76,11 @@ export function ItemApp({ post }: ItemAppProps) {
             onUnpin={(pin) => post({ type: 'unpin', pin })}
           />
           <PinsSection pins={view.pins} onUnpin={(pin) => post({ type: 'unpin', pin })} />
-          <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
+          <SessionsSection
+            sessions={view.sessions}
+            onOpen={(file) => post({ type: 'openSession', file })}
+            onNew={() => post({ type: 'newSession' })}
+          />
           <FilesTouchedSection
             files={view.filesTouched ?? []}
             onOpen={(path) => post({ type: 'openTouchedFile', path })}
@@ -240,9 +244,24 @@ export function PinsSection({ pins, onUnpin }: { pins: readonly ItemPin[]; onUnp
 
 const LIVE_TEXT = { running: 'Running', 'needs-input': 'Needs input' } as const;
 
-function SessionsSection({ sessions, onOpen }: { sessions: readonly ItemSession[]; onOpen(file: string): void }) {
+function SessionsSection({
+  sessions,
+  onOpen,
+  onNew,
+}: {
+  sessions: readonly ItemSession[];
+  onOpen(file: string): void;
+  onNew(): void;
+}) {
   return (
-    <Section title="Sessions">
+    <Section
+      title="Sessions"
+      actions={
+        <button type="button" onClick={onNew}>
+          New Session
+        </button>
+      }
+    >
       {sessions.length ? (
         <ul className="item-list">
           {sessions.map((s) => (
