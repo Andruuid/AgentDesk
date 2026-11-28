@@ -1,0 +1,10 @@
+{
+  "name": "copilot-chat-spike",
+  "publisher": "agentdesk-spike",
+  "version": "0.0.0",
+  "private": true,
+  "type": "commonjs",
+  "engines": { "vscode": "^1.100.0" },
+  "main": "./extension.js",
+  "activationEvents": []
+}
