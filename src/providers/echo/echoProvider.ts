@@ -3,7 +3,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { Emitter } from '../emitter';
-import type { AgentEvent, AgentProvider, AgentSession, PermissionDecision, StartSessionOptions } from '../types';
+import type {
+  AgentEvent,
+  AgentProvider,
+  AgentSession,
+  PermissionDecision,
+  SessionStatus,
+  StartSessionOptions,
+} from '../types';
 
 export interface EchoOptions {
   /** Delay between deltas in ms. 0 still yields between deltas. */
@@ -40,6 +47,10 @@ class EchoSession implements AgentSession {
   private turn = 0;
   private aborted = false;
   private running = false;
+
+  get status(): SessionStatus {
+    return this.running ? 'running' : 'idle';
+  }
 
   constructor(
     readonly sessionId: string,

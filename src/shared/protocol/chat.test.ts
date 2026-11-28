@@ -9,6 +9,8 @@ describe('chat protocol: webview → extension', () => {
       message: { type: 'send', text: ' hello ' },
     });
     expect(parseWebviewMessage({ type: 'abort' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'insertCode', code: 'const a = 1;' }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'copyCode', code: '' }).ok).toBe(true);
   });
 
   it.each([
@@ -20,6 +22,8 @@ describe('chat protocol: webview → extension', () => {
     ['an empty prompt', { type: 'send', text: '   ' }],
     ['an extra field', { type: 'send', text: 'hi', path: 'C:\\' }],
     ['an oversized prompt', { type: 'send', text: 'x'.repeat(200_001) }],
+    ['insertCode without code', { type: 'insertCode' }],
+    ['insertCode with a target path', { type: 'insertCode', code: 'x', path: 'C://a.ts' }],
   ])('rejects %s with a readable error', (_name, raw) => {
     const r = parseWebviewMessage(raw);
     expect(r.ok).toBe(false);
@@ -39,6 +43,11 @@ describe('chat protocol: extension → webview', () => {
       ],
     });
     expect(r.ok).toBe(true);
+  });
+
+  it('accepts a notice', () => {
+    expect(parseHostMessage({ type: 'notice', level: 'info', text: 'No editor is open.' }).ok).toBe(true);
+    expect(parseHostMessage({ type: 'notice', level: 'warn', text: 'x' }).ok).toBe(false);
   });
 
   it('rejects an event the webview does not know', () => {

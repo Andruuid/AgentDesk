@@ -1,12 +1,14 @@
 // "AgentDesk: New Session" (S-05): opens a chat panel on a provider session.
-// S-05 has one provider, echo. S-18 adds src/providers/registry.ts, which
-// resolves `agentdesk.defaultProvider`; Test mode (ExtensionMode.Test, i.e.
-// the smoke tests) always stays on echo.
+// S-18: the provider comes from the registry, resolved from
+// `agentdesk.defaultProvider` (copilot = vscode.lm). Test mode
+// (ExtensionMode.Test, i.e. the smoke tests) always stays on echo.
 
 import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { EchoProvider } from '../../providers/echo/echoProvider';
-import type { AgentProvider } from '../../providers/types';
+import { LmProvider } from '../../providers/lm/lmProvider';
+import { ProviderRegistry, type ResolvedProvider } from '../../providers/registry';
+import { LastEditorTracker } from '../chat/insertAtCursor';
 import { ChatPanel } from '../webviews/chatPanel';
 import type { Feature, FeatureContext } from './index';
 
@@ -16,23 +18,32 @@ export const chatFeature: Feature = {
   id: 'chat',
   activate(ctx) {
     const panels = new Set<ChatPanel>();
+    const editors = new LastEditorTracker();
+    const registry = new ProviderRegistry([new LmProvider(), new EchoProvider()]);
     ctx.extension.subscriptions.push(
-      vscode.commands.registerCommand(NEW_SESSION_COMMAND, () => newSession(ctx, panels)),
+      editors,
+      vscode.commands.registerCommand(NEW_SESSION_COMMAND, () => newSession(ctx, registry, editors, panels)),
       { dispose: () => [...panels].forEach((p) => p.dispose()) },
     );
   },
 };
 
-export function selectProvider(_ctx: FeatureContext): AgentProvider {
-  // Test mode and, until S-18, every mode.
-  return new EchoProvider();
+export async function selectProvider(ctx: FeatureContext, registry: ProviderRegistry): Promise<ResolvedProvider> {
+  if (ctx.extension.extensionMode === vscode.ExtensionMode.Test) return { provider: registry.get('echo')! };
+  return registry.resolve(vscode.workspace.getConfiguration('agentdesk').get('defaultProvider'));
 }
 
-async function newSession(ctx: FeatureContext, panels: Set<ChatPanel>): Promise<ChatPanel | undefined> {
-  const provider = selectProvider(ctx);
+async function newSession(
+  ctx: FeatureContext,
+  registry: ProviderRegistry,
+  editors: LastEditorTracker,
+  panels: Set<ChatPanel>,
+): Promise<ChatPanel | undefined> {
   const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
   try {
-    const panel = await ChatPanel.open(ctx.extension, ctx.log, provider, cwd);
+    const { provider, notice } = await selectProvider(ctx, registry);
+    if (notice) ctx.log.info(notice);
+    const panel = await ChatPanel.open({ extension: ctx.extension, log: ctx.log, provider, cwd, editors, notice });
     panels.add(panel);
     panel.onDidDispose(() => panels.delete(panel));
     return panel;

@@ -1,6 +1,8 @@
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
 import { type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
+import { PostContext } from './CodeBlock';
+import { Markdown } from './Markdown';
 
 export interface ChatAppProps {
   post(message: WebviewToHost): void;
@@ -43,42 +45,45 @@ export function ChatApp({ post }: ChatAppProps) {
   };
 
   return (
-    <div className="chat">
-      <header className="chat-header">
-        <span className="chat-title">New session</span>
-        {state.providerLabel && <span className="chat-provider">{state.providerLabel}</span>}
-      </header>
-      <main className="chat-messages" aria-live="polite">
-        {state.messages.length === 0 && <p className="chat-empty">Send a message to start.</p>}
-        {state.messages.map((m) => (
-          <Message key={m.id} message={m} />
-        ))}
-        <div ref={endRef} />
-      </main>
-      <form className="chat-input" onSubmit={send}>
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder="Message (Enter to send, Shift+Enter for a new line)"
-          rows={3}
-          aria-label="Message"
-        />
-        {state.busy ? (
-          <button type="button" className="secondary" onClick={() => post({ type: 'abort' })}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" disabled={!draft.trim()}>
-            Send
-          </button>
-        )}
-      </form>
-    </div>
+    <PostContext.Provider value={post}>
+      <div className="chat">
+        <header className="chat-header">
+          <span className="chat-title">New session</span>
+          {state.providerLabel && <span className="chat-provider">{state.providerLabel}</span>}
+          {state.status === 'error' && <span className="chat-status chat-status-error">Error</span>}
+        </header>
+        <main className="chat-messages" aria-live="polite">
+          {state.messages.length === 0 && <p className="chat-empty">Send a message to start.</p>}
+          {state.messages.map((m) => (
+            <Message key={m.id} message={m} />
+          ))}
+          <div ref={endRef} />
+        </main>
+        <form className="chat-input" onSubmit={send}>
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Message (Enter to send, Shift+Enter for a new line)"
+            rows={3}
+            aria-label="Message"
+          />
+          {state.busy ? (
+            <button type="button" className="secondary" onClick={() => post({ type: 'abort' })}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit" disabled={!draft.trim()}>
+              Send
+            </button>
+          )}
+        </form>
+      </div>
+    </PostContext.Provider>
   );
 }
 
-/** Memoized: while streaming, only the message whose text changed re-renders. */
+/** Memoized: while streaming, only the message whose text changed re-renders (and in it, only the last block). */
 const Message = memo(function Message({ message }: { message: ChatMessage }) {
   const cls = [
     'msg',
@@ -88,5 +93,5 @@ const Message = memo(function Message({ message }: { message: ChatMessage }) {
   ]
     .filter(Boolean)
     .join(' ');
-  return <div className={cls}>{message.text}</div>;
+  return <div className={cls}>{message.role === 'assistant' ? <Markdown text={message.text} /> : message.text}</div>;
 });
