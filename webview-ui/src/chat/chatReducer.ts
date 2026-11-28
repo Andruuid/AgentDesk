@@ -16,15 +16,18 @@ export interface ChatState {
   providerLabel?: string;
   messages: ChatMessage[];
   busy: boolean;
+  /** Mirrors the session: `error` after a failed turn, until the next one starts (S-18). */
+  status: 'idle' | 'running' | 'error';
   nextUserId: number;
 }
 
 export type ChatAction =
   | { type: 'init'; sessionId: string; providerLabel: string }
   | { type: 'userSent'; text: string }
-  | { type: 'stream'; events: StreamEvent[] };
+  | { type: 'stream'; events: StreamEvent[] }
+  | { type: 'notice'; level: 'info' | 'error'; text: string };
 
-export const initialChatState: ChatState = { messages: [], busy: false, nextUserId: 1 };
+export const initialChatState: ChatState = { messages: [], busy: false, status: 'idle', nextUserId: 1 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
@@ -34,18 +37,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         busy: true,
+        status: 'running',
         nextUserId: state.nextUserId + 1,
         messages: [...state.messages, { id: `user:${state.nextUserId}`, role: 'user', text: action.text }],
       };
     case 'stream':
       return action.events.reduce(applyEvent, state);
+    case 'notice':
+      return { ...state, messages: [...state.messages, notice(state, action.text, action.level)] };
   }
 }
 
 function applyEvent(state: ChatState, e: StreamEvent): ChatState {
   switch (e.type) {
     case 'turnStart':
-      return { ...state, busy: true };
+      return { ...state, busy: true, status: 'running' };
     case 'textDelta':
     case 'message': {
       const i = state.messages.findIndex((m) => m.id === e.messageId);
@@ -64,10 +70,12 @@ function applyEvent(state: ChatState, e: StreamEvent): ChatState {
     case 'done': {
       const messages = state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
       if (e.reason === 'aborted') messages.push(notice(state, 'Stopped.', 'info'));
-      return { ...state, busy: false, messages };
+      return { ...state, busy: false, status: 'idle', messages };
     }
-    case 'error':
-      return { ...state, busy: false, messages: [...state.messages, notice(state, e.message, 'error')] };
+    case 'error': {
+      const messages = state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+      return { ...state, busy: false, status: 'error', messages: [...messages, notice(state, e.message, 'error')] };
+    }
   }
 }
 

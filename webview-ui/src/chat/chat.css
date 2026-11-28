@@ -134,3 +134,190 @@ button.secondary {
 button.secondary:hover {
   background: var(--vscode-button-secondaryHoverBackground);
 }
+
+.chat-status-error {
+  color: var(--vscode-errorForeground);
+  font-size: 0.9em;
+}
+
+/* ---- Markdown replies (S-18) ---- */
+
+.msg-assistant {
+  white-space: normal;
+}
+
+.md > .md-block > :first-child,
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > .md-block:last-child > :last-child,
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md blockquote,
+.md table {
+  margin: 0.5em 0;
+}
+
+.md a {
+  color: var(--vscode-textLink-foreground);
+}
+
+.md a:hover {
+  color: var(--vscode-textLink-activeForeground);
+}
+
+.md code {
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+  color: var(--vscode-textPreformat-foreground);
+  background: var(--vscode-textPreformat-background, var(--vscode-textCodeBlock-background));
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.md pre {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  background: var(--vscode-textCodeBlock-background);
+}
+
+.md pre code {
+  padding: 0;
+  color: var(--vscode-editor-foreground);
+  background: transparent;
+  white-space: pre;
+}
+
+.md blockquote {
+  padding: 0 10px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border);
+  background: var(--vscode-textBlockQuote-background);
+}
+
+.md table {
+  border-collapse: collapse;
+}
+
+.md th,
+.md td {
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-panel-border);
+}
+
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--vscode-panel-border);
+}
+
+.code-block {
+  margin: 0.5em 0;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.code-toolbar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 6px;
+  background: var(--vscode-editorGroupHeader-tabsBackground);
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.code-lang {
+  flex: 1;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.85em;
+}
+
+button.code-action {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 0.85em;
+  color: var(--vscode-foreground);
+  background: transparent;
+}
+
+button.code-action:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+/* highlight.js token colors, mapped to theme variables. */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag {
+  color: var(--vscode-debugTokenExpression-name);
+}
+
+.hljs-literal,
+.hljs-built_in {
+  color: var(--vscode-debugTokenExpression-boolean);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-char.escape_ {
+  color: var(--vscode-debugTokenExpression-string);
+}
+
+.hljs-number {
+  color: var(--vscode-debugTokenExpression-number);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: var(--vscode-symbolIcon-functionForeground);
+}
+
+.hljs-title.class_,
+.hljs-type,
+.hljs-selector-class {
+  color: var(--vscode-symbolIcon-classForeground);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params {
+  color: var(--vscode-symbolIcon-variableForeground);
+}
+
+.hljs-meta,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: var(--vscode-textLink-foreground);
+}
+
+.hljs-addition {
+  color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.hljs-deletion {
+  color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: bold;
+}

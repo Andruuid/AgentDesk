@@ -36,6 +36,24 @@ describe('chatReducer', () => {
     );
     expect(s.busy).toBe(false);
     expect(s.messages.at(-1)).toMatchObject({ role: 'notice', level: 'error', text: 'offline' });
+    expect(s.status).toBe('error');
+    expect(chatReducer(s, { type: 'stream', events: [{ type: 'turnStart', turnId: 't2' }] }).status).toBe('running');
+  });
+
+  it('keeps the partial text on Stop and shows host notices', () => {
+    let s = chatReducer(initialChatState, { type: 'userSent', text: 'hi' });
+    s = chatReducer(s, {
+      type: 'stream',
+      events: [
+        { type: 'textDelta', messageId: 'm1', text: 'part' },
+        { type: 'message', messageId: 'm1', text: 'part' },
+        { type: 'done', reason: 'aborted', text: 'part' },
+      ],
+    });
+    expect(s.messages.map((m) => m.text)).toEqual(['hi', 'part', 'Stopped.']);
+    expect(s.status).toBe('idle');
+    s = chatReducer(s, { type: 'notice', level: 'info', text: 'No editor is open.' });
+    expect(s.messages.at(-1)).toMatchObject({ role: 'notice', level: 'info', text: 'No editor is open.' });
   });
 });
 
@@ -48,7 +66,7 @@ describe('chat.css', () => {
     // No literal colors at all: hex, rgb/hsl functions or named colors other than transparent/inherit.
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i);
     const colorProps =
-      css.match(/(^|[\s;{])(color|background(-color)?|border(-\w+)?|outline(-color)?)\s*:[^;]+/g) ?? [];
+      css.match(/(^|[\s;{])(color|background(-color)?|border(-(?!collapse)\w+)?|outline(-color)?)\s*:[^;]+/g) ?? [];
     for (const decl of colorProps) {
       const value = decl.split(':').slice(1).join(':');
       const stripped = value.replace(/var\(--vscode-[\w-]+(,\s*(var\(--vscode-[\w-]+\)|transparent))?\)/g, '');

@@ -58,8 +58,13 @@ export interface Disposable {
 /** Same shape as `vscode.Event<T>`, so a vscode.EventEmitter's `event` fits too. */
 export type EventSource<T> = (listener: (e: T) => void) => Disposable;
 
+/** In-memory status of a live session (S-18). S-21 builds the full status machine on it. */
+export type SessionStatus = 'idle' | 'running' | 'error';
+
 export interface AgentSession {
   readonly sessionId: string;
+  /** `error` after a turn ended with an `error` event, until the next turn starts. */
+  readonly status: SessionStatus;
   readonly events: EventSource<AgentEvent>;
   /** Runs one turn. Resolves after its `done` or `error` event. */
   send(prompt: string, attachments?: string[]): Promise<void>;

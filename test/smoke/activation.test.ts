@@ -20,4 +20,8 @@ describe('AgentDesk activation', () => {
     assert.ok(commands.includes('agentdesk.refreshTree'), 'agentdesk.refreshTree is not registered');
     assert.ok(commands.includes('agentdesk.newSession'), 'agentdesk.newSession is not registered');
   });
+
+  it('defaults the chat provider to copilot (S-18)', () => {
+    assert.equal(vscode.workspace.getConfiguration('agentdesk').get('defaultProvider'), 'copilot');
+  });
 });

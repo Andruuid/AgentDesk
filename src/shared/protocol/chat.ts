@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { AgentEvent } from '../../providers/types';
 
 const MAX_PROMPT = 200_000;
+const MAX_CODE = 2_000_000;
 
 // ---- webview → extension ----------------------------------------------------
 
@@ -18,7 +19,12 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
       .max(MAX_PROMPT)
       .refine((s) => s.trim().length > 0, 'Message is empty.'),
   }),
+  /** Stop: cancels the running turn; the partial text stays. */
   z.strictObject({ type: z.literal('abort') }),
+  /** Code block "Insert at Cursor" (S-18): into the last active text editor. */
+  z.strictObject({ type: z.literal('insertCode'), code: z.string().max(MAX_CODE) }),
+  /** Code block "Copy" (S-18): through vscode.env.clipboard. */
+  z.strictObject({ type: z.literal('copyCode'), code: z.string().max(MAX_CODE) }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -55,6 +61,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('init'), sessionId: z.string(), providerLabel: z.string() }),
   /** One batch of stream events, at most every 50 ms while text streams. */
   z.strictObject({ type: z.literal('stream'), events: z.array(streamEventSchema) }),
+  /** A line shown in the chat, e.g. "No editor is open" or a provider fallback (S-18). */
+  z.strictObject({ type: z.literal('notice'), level: z.enum(['info', 'error']), text: z.string() }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 

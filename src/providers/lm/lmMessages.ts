@@ -1,0 +1,86 @@
+// vscode.lm message conversion and error mapping (S-18). No vscode import:
+// the message constructors are injected (`LmMessageFactory`), so this is
+// unit-tested in Node; lmProvider.ts passes vscode.LanguageModelChatMessage.
+
+import type { AgentErrorCode } from '../types';
+
+/** One earlier exchange part kept in session memory. */
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface LmMessageFactory<M> {
+  user(text: string): M;
+  assistant(text: string): M;
+}
+
+/**
+ * vscode.lm has no system role: the system context goes first as a user
+ * message. Then the earlier turns in order, then the new prompt. Empty
+ * assistant turns (a turn stopped before any text) are dropped.
+ */
+export function toLmMessages<M>(
+  factory: LmMessageFactory<M>,
+  systemContext: string,
+  history: readonly ChatTurn[],
+  prompt: string,
+): M[] {
+  const out: M[] = [];
+  if (systemContext.trim()) out.push(factory.user(systemContext));
+  for (const turn of history) {
+    if (!turn.text) continue;
+    out.push(turn.role === 'user' ? factory.user(turn.text) : factory.assistant(turn.text));
+  }
+  out.push(factory.user(prompt));
+  return out;
+}
+
+export interface MappedLmError {
+  code: AgentErrorCode;
+  message: string;
+  retryable: boolean;
+}
+
+export const NO_MODEL_MESSAGE =
+  'No Copilot chat model is available. Sign in to GitHub Copilot in VS Code (Accounts menu) and make sure GitHub Copilot Chat is installed and enabled, then send again.';
+
+/**
+ * Maps what `selectChatModels` / `sendRequest` throw to readable text.
+ * `vscode.LanguageModelError` carries `code` = `NoPermissions` (consent
+ * declined), `Blocked` (quota or policy) or `NotFound`; it is matched by
+ * shape so no vscode import is needed.
+ */
+export function mapLmError(err: unknown): MappedLmError {
+  const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+  const detail = err instanceof Error ? err.message : String(err);
+  switch (code) {
+    case 'NoPermissions':
+      return {
+        code: 'auth',
+        message:
+          'AgentDesk is not allowed to use Copilot models. Send again and choose "Allow" when VS Code asks, or grant access under Accounts > Manage Language Model Access.',
+        retryable: true,
+      };
+    case 'Blocked':
+      return {
+        code: 'rateLimit',
+        message: `Copilot blocked the request (quota or policy). Wait a moment and try again.${suffix(detail)}`,
+        retryable: true,
+      };
+    case 'NotFound':
+      return { code: 'modelNotFound', message: NO_MODEL_MESSAGE, retryable: true };
+  }
+  if (/\b(ENOTFOUND|ECONNRESET|ETIMEDOUT|ECONNREFUSED|network|fetch failed)\b/i.test(detail)) {
+    return {
+      code: 'network',
+      message: `Copilot could not be reached. Check your connection.${suffix(detail)}`,
+      retryable: true,
+    };
+  }
+  return { code: 'unknown', message: `Copilot request failed.${suffix(detail)}`, retryable: true };
+}
+
+function suffix(detail: string): string {
+  return detail ? ` (${detail})` : '';
+}
