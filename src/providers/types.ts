@@ -1,0 +1,87 @@
+// Provider interface (S-05). The event union is the one proposed by the S-00
+// spike in docs/provider-events.md, so the Copilot SDK, the Claude Agent SDK
+// and vscode.lm all map onto it. No vscode import: providers that wrap vscode
+// APIs (S-18) adapt to these plain types.
+
+export type ProviderId = 'copilot' | 'claude-code' | 'echo';
+
+export type ToolKind = 'read' | 'edit' | 'shell' | 'search' | 'web' | 'mcp' | 'other';
+export type PermissionDecision = 'allow' | 'allowAlways' | 'deny';
+export type AgentErrorCode = 'auth' | 'modelNotFound' | 'rateLimit' | 'billing' | 'network' | 'unknown';
+
+export type AgentEvent =
+  | { type: 'session'; sessionId: string; model?: string; resumed: boolean }
+  | { type: 'turnStart'; turnId: string }
+  | { type: 'textDelta'; messageId: string; text: string }
+  | { type: 'reasoningDelta'; messageId: string; text: string }
+  /** Final, authoritative text of one assistant message; replaces the streamed deltas. */
+  | { type: 'message'; messageId: string; text: string }
+  | { type: 'toolCall'; callId: string; tool: string; kind: ToolKind; title: string; input: unknown }
+  /** Live shell output. */
+  | { type: 'toolOutput'; callId: string; stream: 'stdout' | 'stderr'; text: string }
+  | { type: 'toolResult'; callId: string; ok: boolean; output: string; error?: string; exitCode?: number }
+  | {
+      type: 'permission';
+      requestId: string;
+      callId?: string;
+      kind: ToolKind;
+      title: string;
+      detail?: string;
+      path?: string;
+      command?: string;
+      diff?: string;
+      canAlwaysAllow: boolean;
+    }
+  | { type: 'permissionResolved'; requestId: string; decision: PermissionDecision; by: 'user' | 'rule' }
+  | {
+      type: 'fileEdit';
+      callId?: string;
+      path: string;
+      op: 'create' | 'edit' | 'delete';
+      phase: 'proposed' | 'applied';
+      before?: string;
+      after?: string;
+      diff?: string;
+    }
+  | { type: 'usage'; inputTokens?: number; outputTokens?: number; costUsd?: number; premiumRequests?: number }
+  /** Transient, never persisted. */
+  | { type: 'status'; text: string }
+  | { type: 'done'; reason: 'completed' | 'aborted' | 'maxTurns'; text?: string }
+  | { type: 'error'; code: AgentErrorCode; message: string; retryable: boolean };
+
+export type AgentEventType = AgentEvent['type'];
+
+export interface Disposable {
+  dispose(): void;
+}
+
+/** Same shape as `vscode.Event<T>`, so a vscode.EventEmitter's `event` fits too. */
+export type EventSource<T> = (listener: (e: T) => void) => Disposable;
+
+export interface AgentSession {
+  readonly sessionId: string;
+  readonly events: EventSource<AgentEvent>;
+  /** Runs one turn. Resolves after its `done` or `error` event. */
+  send(prompt: string, attachments?: string[]): Promise<void>;
+  /** Answers a `permission` event. */
+  respond(requestId: string, decision: PermissionDecision, feedback?: string): void;
+  /** Stops the running turn; the turn then ends with `done { reason: 'aborted' }`. */
+  abort(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface StartSessionOptions {
+  cwd: string;
+  extraReadDirs: string[];
+  systemContext: string;
+  model?: string;
+}
+
+export interface AgentProvider {
+  readonly id: ProviderId;
+  readonly label: string;
+  isAvailable(): Promise<boolean>;
+  /** Resolves once the session id is known. */
+  startSession(opts: StartSessionOptions): Promise<AgentSession>;
+  resumeSession(sessionId: string, opts: StartSessionOptions): Promise<AgentSession>;
+}

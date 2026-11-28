@@ -1,6 +1,6 @@
 {
-  // Extension package (src/**). The webview package gets its own
-  // webview-ui/tsconfig.json in S-05 and is excluded here.
+  // Extension package (src/**). The webview package has its own
+  // webview-ui/tsconfig.json; only its Node-side vite.config.ts is checked here.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2023"],
@@ -17,6 +17,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "vitest.config.mts"],
-  "exclude": ["node_modules", "dist", "webview-ui", "spikes"]
+  "include": ["src/**/*.ts", "vitest.config.mts", "webview-ui/vite.config.mts"],
+  "exclude": ["node_modules", "dist", "webview-ui/src", "spikes"]
 }

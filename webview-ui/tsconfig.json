@@ -1,0 +1,23 @@
+{
+  // Webview package (webview-ui/src/**): browser code, React JSX. It shares
+  // only the typed protocol (src/shared/protocol) with the extension.
+  // vite.config.mts is type-checked by the root tsconfig (it runs in Node).
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../src/shared/**/*.ts", "../src/providers/types.ts"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "../src/**/*.test.ts"]
+}

@@ -1,10 +1,12 @@
 import { defineConfig } from 'vitest/config';
 
-// Unit tests for src/** (core/ has no vscode import). Webview tests
-// (happy-dom) are added as a separate project in S-05.
+// Two projects: unit tests for src/** (node; core/ has no vscode import) and
+// webview tests for webview-ui/** (happy-dom, S-05).
 export default defineConfig({
   test: {
-    include: ['src/**/*.test.ts'],
-    environment: 'node',
+    projects: [
+      { test: { name: 'extension', include: ['src/**/*.test.ts'], environment: 'node' } },
+      { test: { name: 'webview', include: ['webview-ui/**/*.test.{ts,tsx}'], environment: 'happy-dom' } },
+    ],
   },
 });
