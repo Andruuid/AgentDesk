@@ -4,12 +4,19 @@
 // reads) and pushed whole on every change; `move` writes the phase via
 // setItemPhase (writeLock-guarded) and answers with `moveResult`, so the
 // webview keeps or snaps back its optimistic move.
+//
+// S-11: cards carry session data from the catalog and the live dot from
+// LiveStatusSource; a live-status change re-pushes the model (coalesced,
+// well within 1 s). The filter is applied in the webview; the host persists
+// it in workspaceState (FILTER_STATE_KEY, per workspace, survives closing the
+// panel and restarts) and sends it after `ready`.
 
 import * as vscode from 'vscode';
 import { buildBoardModel, phaseForColumn } from '../../core/board/boardModel';
 import type { Phase } from '../../core/model/phases';
 import type { ColorTheme } from '../../core/model/projectColors';
 import { setItemPhase } from '../../core/vault/itemRepo';
+import type { LiveStatusSource } from '../../core/session/liveStatus';
 import type { CatalogReader } from '../../core/vault/catalog';
 import type { SharedLock } from '../../core/vault/sharedLock';
 import { VaultLockedError, type WriteLock } from '../../core/vault/writeLock';
@@ -18,10 +25,13 @@ import {
   type BoardWebviewToHost,
   parseBoardWebviewMessage,
 } from '../../shared/protocol/board';
+import { parseStoredFilter } from '../../shared/boardFilter';
 import { buildWebviewHtml } from './webviewHtml';
 
 export const BOARD_VIEW_TYPE = 'agentdesk.board';
 const WEBVIEW_DIR = ['dist', 'webview'];
+export const FILTER_STATE_KEY = 'agentdesk.board.filter';
+const LIVE_REFRESH_MS = 100;
 
 export interface BoardPanelOptions {
   extension: vscode.ExtensionContext;
@@ -29,6 +39,7 @@ export interface BoardPanelOptions {
   catalog: CatalogReader;
   writeLock: WriteLock;
   vaultLock: SharedLock;
+  liveStatus: LiveStatusSource;
   /** Configured phases, read on each use. */
   phases(): readonly Phase[];
   /** Applies this window's own write to the catalog right away (the watcher would catch it too). */
@@ -42,6 +53,7 @@ export class BoardPanel implements vscode.Disposable {
   private readonly warned = new Set<string>();
   private ready = false;
   private disposed = false;
+  private liveTimer: ReturnType<typeof setTimeout> | undefined;
 
   static create(o: BoardPanelOptions): BoardPanel {
     const root = vscode.Uri.joinPath(o.extension.extensionUri, ...WEBVIEW_DIR);
@@ -68,8 +80,9 @@ export class BoardPanel implements vscode.Disposable {
       panel.onDidDispose(() => this.dispose()),
       // Rule 3: catalog events only, no file reads.
       o.catalog.onDidChange((c) => {
-        if (c.items || c.projects || c.labels || c.reset) this.refresh();
+        if (c.items || c.projects || c.labels || c.sessions || c.reset) this.refresh();
       }),
+      o.liveStatus.onDidChange(() => this.scheduleRefresh()),
       vscode.window.onDidChangeActiveColorTheme(() => this.refresh()),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('agentdesk.phases')) this.refresh();
@@ -85,15 +98,26 @@ export class BoardPanel implements vscode.Disposable {
     this.panel.reveal();
   }
 
+  /** Coalesces bursts of live-status events into one push. */
+  private scheduleRefresh(): void {
+    if (this.liveTimer || this.disposed) return;
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = undefined;
+      this.refresh();
+    }, LIVE_REFRESH_MS);
+  }
+
   /** Pushes a fresh model once the webview is ready. */
   refresh(): void {
     if (!this.ready || this.disposed) return;
-    const { catalog } = this.o;
+    const { catalog, liveStatus } = this.o;
     const { model, warnings } = buildBoardModel({
       phases: this.o.phases(),
       items: catalog.allItems(),
       project: (slug) => catalog.project(slug),
       labels: catalog.labels(),
+      sessionsOf: (id) => catalog.sessionsOfItem(id),
+      statusOf: (id) => liveStatus.statusOf(id),
       theme: themeKind(vscode.window.activeColorTheme.kind),
     });
     for (const w of warnings) {
@@ -117,6 +141,7 @@ export class BoardPanel implements vscode.Disposable {
     switch (msg.type) {
       case 'ready':
         this.ready = true;
+        this.post({ type: 'filter', filter: parseStoredFilter(this.o.extension.workspaceState.get(FILTER_STATE_KEY)) });
         void this.o.catalog.ready().then(() => this.refresh());
         return;
       case 'move':
@@ -125,6 +150,9 @@ export class BoardPanel implements vscode.Disposable {
       case 'open':
         if (this.o.openItem) this.o.openItem(msg.itemId);
         else this.o.log.info(`Board: card ${msg.itemId} clicked (detail panel comes with S-12)`);
+        return;
+      case 'filter':
+        void this.o.extension.workspaceState.update(FILTER_STATE_KEY, msg.filter);
         return;
     }
   }
@@ -162,6 +190,7 @@ export class BoardPanel implements vscode.Disposable {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.liveTimer) clearTimeout(this.liveTimer);
     for (const d of this.disposables.splice(0)) d.dispose();
     this.panel.dispose();
   }

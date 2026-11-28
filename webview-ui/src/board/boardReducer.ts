@@ -3,7 +3,11 @@
 // host's `moveResult` removes it. On failure the card snaps back to where the
 // model has it and the error is shown. A pending move the model already
 // reflects is a no-op, so a fresh model never makes the card jump.
+//
+// S-11: the filter lives here too. The host sends the persisted one after
+// `ready`; `setFilter` is a local change (BoardApp also posts it to the host).
 
+import { type BoardFilter, EMPTY_FILTER } from '../../../src/shared/boardFilter';
 import type { BoardColumn, BoardHostToWebview, BoardModel } from '../../../src/shared/protocol/board';
 
 export interface PendingMove {
@@ -16,11 +20,16 @@ export interface BoardState {
   readonly model: BoardModel | undefined;
   readonly pending: readonly PendingMove[];
   readonly error: string | undefined;
+  readonly filter: BoardFilter;
 }
 
-export type BoardAction = BoardHostToWebview | { type: 'moveStarted'; move: PendingMove } | { type: 'dismissError' };
+export type BoardAction =
+  | BoardHostToWebview
+  | { type: 'moveStarted'; move: PendingMove }
+  | { type: 'dismissError' }
+  | { type: 'setFilter'; filter: BoardFilter };
 
-export const initialBoardState: BoardState = { model: undefined, pending: [], error: undefined };
+export const initialBoardState: BoardState = { model: undefined, pending: [], error: undefined, filter: EMPTY_FILTER };
 
 export function boardReducer(state: BoardState, action: BoardAction): BoardState {
   switch (action.type) {
@@ -40,6 +49,9 @@ export function boardReducer(state: BoardState, action: BoardAction): BoardState
       };
     case 'dismissError':
       return { ...state, error: undefined };
+    case 'filter':
+    case 'setFilter':
+      return { ...state, filter: action.filter };
   }
 }
 

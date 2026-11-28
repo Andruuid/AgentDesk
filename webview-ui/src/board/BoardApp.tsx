@@ -13,6 +13,7 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { type BoardFilter, filterColumns, filterOptions } from '../../../src/shared/boardFilter';
 import {
   type BoardCard,
   type BoardColumn,
@@ -22,6 +23,7 @@ import {
 import { boardReducer, initialBoardState, visibleColumns } from './boardReducer';
 import { CardView } from './Card';
 import { Column } from './Column';
+import { FilterBar } from './FilterBar';
 
 export interface BoardAppProps {
   post(message: BoardWebviewToHost): void;
@@ -35,7 +37,11 @@ export function BoardApp({ post }: BoardAppProps) {
   const [state, dispatch] = useReducer(boardReducer, initialBoardState);
   const [active, setActive] = useState<BoardCard | undefined>();
   const nextRequest = useRef(1);
-  const columns = useMemo(() => visibleColumns(state), [state]);
+  const { model, pending, filter } = state;
+  const unfiltered = useMemo(() => visibleColumns({ ...initialBoardState, model, pending }), [model, pending]);
+  // The filter runs locally on every change (S-11); S-16 passes an index-backed TextMatcher here.
+  const columns = useMemo(() => filterColumns(unfiltered, filter), [unfiltered, filter]);
+  const options = useMemo(() => filterOptions(unfiltered, filter), [unfiltered, filter]);
   const columnsRef = useRef<readonly BoardColumn[]>(columns);
   columnsRef.current = columns;
 
@@ -79,17 +85,39 @@ export function BoardApp({ post }: BoardAppProps) {
     const itemId = String(a.id);
     const target = columnsRef.current.find((c) => c.id === over.id);
     if (!target || target.unknown || columnOf(columnsRef.current, itemId)?.id === target.id) return;
-    const requestId = nextRequest.current++;
-    dispatch({ type: 'moveStarted', move: { requestId, itemId, columnId: target.id } });
-    post({ type: 'move', requestId, itemId, columnId: target.id });
+    startMove(itemId, target.id);
   };
+
+  const startMove = useCallback(
+    (itemId: string, columnId: string): void => {
+      const requestId = nextRequest.current++;
+      dispatch({ type: 'moveStarted', move: { requestId, itemId, columnId } });
+      post({ type: 'move', requestId, itemId, columnId });
+    },
+    [post],
+  );
+  const onFilter = useCallback(
+    (next: BoardFilter): void => {
+      dispatch({ type: 'setFilter', filter: next });
+      post({ type: 'filter', filter: next });
+    },
+    [post],
+  );
 
   const onOpen = useCallback((itemId: string) => post({ type: 'open', itemId }), [post]);
   const announcements = useMemo(() => makeAnnouncements(columnsRef), []);
 
-  if (!state.model) return <p className="board-empty">Loading the board…</p>;
+  if (!model) return <p className="board-empty">Loading the board…</p>;
+  const count = (cols: readonly BoardColumn[]): number => cols.reduce((n, c) => n + c.cards.length, 0);
   return (
     <div className="board">
+      <FilterBar
+        filter={filter}
+        options={options}
+        shown={count(columns)}
+        total={count(unfiltered)}
+        onChange={onFilter}
+      />
       {state.error && (
         <div className="board-error" role="alert">
           <span>{state.error}</span>
@@ -108,7 +136,7 @@ export function BoardApp({ post }: BoardAppProps) {
       >
         <div className="board-columns">
           {columns.map((column, index) => (
-            <Column key={column.id} column={column} index={index} onOpen={onOpen} />
+            <Column key={column.id} column={column} index={index} onOpen={onOpen} onSuggest={startMove} />
           ))}
         </div>
         <DragOverlay dropAnimation={null}>

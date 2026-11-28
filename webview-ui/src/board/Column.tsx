@@ -1,16 +1,17 @@
 import { useDroppable } from '@dnd-kit/core';
 import { memo } from 'react';
-import type { BoardColumn } from '../../../src/shared/protocol/board';
+import type { FilteredColumn } from '../../../src/shared/boardFilter';
 import { Card } from './Card';
 
 export interface ColumnProps {
-  column: BoardColumn;
+  column: FilteredColumn;
   index: number;
   onOpen(itemId: string): void;
+  onSuggest(itemId: string, columnId: string): void;
 }
 
 /** One phase column; a drop target unless it collects unknown phases. */
-export const Column = memo(function Column({ column, index, onOpen }: ColumnProps) {
+export const Column = memo(function Column({ column, index, onOpen, onSuggest }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id, disabled: column.unknown });
   return (
     <section
@@ -25,9 +26,14 @@ export const Column = memo(function Column({ column, index, onOpen }: ColumnProp
         <span className="column-count">{column.cards.length}</span>
       </header>
       {column.unknown && <p className="column-note">Unknown phase. Drag cards to a phase to fix them.</p>}
+      {column.hiddenDone > 0 && (
+        <p className="column-note">
+          {column.hiddenDone} done {column.hiddenDone === 1 ? 'card' : 'cards'} hidden. Turn on "Show Done" to see them.
+        </p>
+      )}
       <div className="column-cards">
         {column.cards.map((card) => (
-          <Card key={card.id} card={card} columnId={column.id} onOpen={onOpen} />
+          <Card key={card.id} card={card} columnId={column.id} onOpen={onOpen} onSuggest={onSuggest} />
         ))}
       </div>
     </section>

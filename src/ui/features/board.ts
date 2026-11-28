@@ -1,5 +1,6 @@
 // "AgentDesk: Open Board" (S-10): one kanban board panel per window;
-// running the command again reveals it. S-11 adds filters and live dots,
+// running the command again reveals it. S-11: filters and live dots
+// (ctx.liveStatus),
 // S-12 wires card clicks (`openItem`) to the detail panel.
 
 import * as vscode from 'vscode';
@@ -27,6 +28,7 @@ export const boardFeature: Feature = {
         catalog: ctx.catalog,
         writeLock: ctx.writeLock,
         vaultLock: ctx.vaultLock,
+        liveStatus: ctx.liveStatus,
         phases: () => configuredPhases(warnOnce),
         itemChanged: (file) => ctx.catalog.applyChanges([{ path: file, kind: 'changed' }]),
       });

@@ -3,9 +3,12 @@
 // Separate from chat.ts. Both sides validate what they receive. No vscode import.
 //
 // The host pushes a whole BoardModel on every relevant catalog change (built
-// from front-matter only). S-11 adds filter/live fields, S-12 handles `open`.
+// from front-matter only). S-11 adds branch, session count, providers, the
+// live dot and the review hint to cards, and the persisted filter (the
+// webview filters locally with src/shared/boardFilter.ts). S-12 handles `open`.
 
 import { z } from 'zod';
+import { boardFilterSchema } from '../boardFilter';
 
 const id = z.string().min(1).max(500);
 const hex = z.string().regex(/^#[0-9a-fA-F]{3,8}$/);
@@ -25,6 +28,16 @@ export const boardCardSchema = z.strictObject({
   key: z.string().optional(),
   title: z.string(),
   labels: z.array(boardLabelSchema),
+  /** Front-matter `branch`. */
+  branch: z.string().optional(),
+  /** Non-archived sessions of the item. */
+  sessionCount: z.number().int().nonnegative(),
+  /** Distinct `provider` values of those sessions (provider filter). */
+  providers: z.array(z.string()),
+  /** Live dot: `needs-input` wins over `running`; absent when all sessions are idle. */
+  live: z.enum(['running', 'needs-input']).optional(),
+  /** "Move to <phaseName>?" hint (phaseHint.ts); clicking it sends `move` to `columnId`. */
+  suggest: z.strictObject({ columnId: id, phaseName: z.string() }).optional(),
 });
 export type BoardCard = z.infer<typeof boardCardSchema>;
 
@@ -38,6 +51,8 @@ export const boardColumnSchema = z.strictObject({
    * configured phase (or is missing). Cards can be dragged out of it, not into it.
    */
   unknown: z.boolean(),
+  /** True for the Done phase column; its cards hide unless the filter's "show Done" is on. */
+  done: z.boolean(),
   cards: z.array(boardCardSchema),
 });
 export type BoardColumn = z.infer<typeof boardColumnSchema>;
@@ -53,6 +68,8 @@ export const boardWebviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('move'), requestId: z.number().int(), itemId: id, columnId: id }),
   /** Card click (hook for S-12's detail panel). */
   z.strictObject({ type: z.literal('open'), itemId: id }),
+  /** The filter bar changed: the host persists it (workspaceState) for the next open. */
+  z.strictObject({ type: z.literal('filter'), filter: boardFilterSchema }),
 ]);
 export type BoardWebviewToHost = z.infer<typeof boardWebviewToHostSchema>;
 
@@ -60,6 +77,8 @@ export type BoardWebviewToHost = z.infer<typeof boardWebviewToHostSchema>;
 
 export const boardHostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('model'), model: boardModelSchema }),
+  /** The persisted filter, sent once after `ready` (before the first model). */
+  z.strictObject({ type: z.literal('filter'), filter: boardFilterSchema }),
   /** Outcome of a `move`. On failure the card snaps back and `error` is shown. */
   z.strictObject({
     type: z.literal('moveResult'),
