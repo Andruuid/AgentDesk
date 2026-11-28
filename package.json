@@ -85,6 +85,18 @@
         "title": "Edit Project",
         "category": "AgentDesk",
         "icon": "$(edit)"
+      },
+      {
+        "command": "agentdesk.editItemLabels",
+        "title": "Labels…",
+        "category": "AgentDesk",
+        "icon": "$(tag)"
+      },
+      {
+        "command": "agentdesk.manageLabels",
+        "title": "Manage Labels",
+        "category": "AgentDesk",
+        "icon": "$(tag)"
       }
     ],
     "menus": {
@@ -98,6 +110,11 @@
           "command": "agentdesk.newProject",
           "when": "view == agentdesk.tree",
           "group": "navigation@0"
+        },
+        {
+          "command": "agentdesk.manageLabels",
+          "when": "view == agentdesk.tree",
+          "group": "2_manage@0"
         }
       ],
       "view/item/context": [
@@ -130,6 +147,11 @@
           "command": "agentdesk.editProject",
           "when": "view == agentdesk.tree && viewItem == project",
           "group": "2_edit@0"
+        },
+        {
+          "command": "agentdesk.editItemLabels",
+          "when": "view == agentdesk.tree && viewItem == item",
+          "group": "2_edit@2"
         }
       ]
     },

@@ -53,7 +53,8 @@ export const itemsFeature: Feature = {
             warnOnce(`Work item "${i.id}": unknown phase "${i.phase ?? ''}" (${i.file})`);
           }
         }
-        return items.map((i) => new ItemNode(i, list));
+        const labels = ctx.catalog.labels();
+        return items.map((i) => new ItemNode(i, list, labels));
       }),
       vscode.commands.registerCommand(NEW_ITEM_COMMAND, (node?: AgentDeskNode) => newItem(ctx, phases(), node)),
       vscode.commands.registerCommand(RENAME_ITEM_COMMAND, (node?: AgentDeskNode) => rename(ctx, node)),
@@ -182,11 +183,14 @@ export async function pickItem(ctx: FeatureContext, verb: string): Promise<ItemE
   return picked?.item;
 }
 
-function deps(ctx: FeatureContext): { writeLock: FeatureContext['writeLock']; vaultLock: FeatureContext['vaultLock'] } {
+export function deps(ctx: FeatureContext): {
+  writeLock: FeatureContext['writeLock'];
+  vaultLock: FeatureContext['vaultLock'];
+} {
   return { writeLock: ctx.writeLock, vaultLock: ctx.vaultLock };
 }
 
-async function write(ctx: FeatureContext, what: string, run: () => Promise<void>): Promise<void> {
+export async function write(ctx: FeatureContext, what: string, run: () => Promise<void>): Promise<void> {
   try {
     await run();
   } catch (err) {
@@ -200,7 +204,7 @@ async function write(ctx: FeatureContext, what: string, run: () => Promise<void>
   }
 }
 
-function showLocked(ctx: FeatureContext): void {
+export function showLocked(ctx: FeatureContext): void {
   const s = ctx.writeLock.state;
   const reason = s.locked ? s.reason : 'unknown reason';
   void vscode.window.showErrorMessage(`AgentDesk: the vault is write-locked, nothing was written. ${reason}`);
