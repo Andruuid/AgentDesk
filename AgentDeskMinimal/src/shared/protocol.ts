@@ -26,7 +26,9 @@ export interface BoardCard {
 }
 
 export interface BoardModel {
+  /** Cards of the projects on the board only. */
   cards: BoardCard[];
+  /** The projects on the board (the user picks them). */
   projects: string[];
 }
 
@@ -36,6 +38,7 @@ export type CardAction = 'open' | 'terminal' | 'file' | 'project';
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'refresh' }
+  | { type: 'chooseProjects' }
   | { type: 'move'; key: string; phase: Phase }
   | { type: 'action'; key: string; action: CardAction };
 

@@ -6,7 +6,10 @@
 import {
   DndContext,
   type DragEndEvent,
+  DragOverlay,
+  type DragStartEvent,
   PointerSensor,
+  pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
@@ -44,6 +47,7 @@ export function BoardApp() {
   const [surface, setSurface] = useState<'panel' | 'view'>('panel');
   const [view, setView] = useState<ViewState>(readViewState);
   const [menu, setMenu] = useState<Menu>();
+  const [dragging, setDragging] = useState<string>();
   const justDragged = useRef(false);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -85,7 +89,10 @@ export function BoardApp() {
     vscode.postMessage({ type: 'move', key, phase });
   };
 
+  const onDragStart = (e: DragStartEvent) => setDragging(String(e.active.id));
+
   const onDragEnd = (e: DragEndEvent) => {
+    setDragging(undefined);
     justDragged.current = true;
     setTimeout(() => (justDragged.current = false), 50);
     const phase = e.over?.id;
@@ -119,6 +126,14 @@ export function BoardApp() {
           />
           Hide complete
         </label>
+        <button
+          type="button"
+          className="text"
+          title="Choose the projects on the board"
+          onClick={() => vscode.postMessage({ type: 'chooseProjects' })}
+        >
+          Projects…
+        </button>
         <span className="spacer" />
         {surface === 'panel' && (
           <label className="zoom" title="Zoom (Ctrl + wheel)">
@@ -140,8 +155,21 @@ export function BoardApp() {
       </div>
       {!model ? (
         <div className="empty">Reading sessions…</div>
+      ) : !model.projects.length ? (
+        <div className="empty">
+          No projects on the board yet.{' '}
+          <button type="button" className="link" onClick={() => vscode.postMessage({ type: 'chooseProjects' })}>
+            Choose projects…
+          </button>
+        </div>
       ) : (
-        <DndContext sensors={sensors} onDragEnd={onDragEnd}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={pointerWithin}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          onDragCancel={() => setDragging(undefined)}
+        >
           <div
             className="columns"
             onWheel={(e) => {
@@ -167,6 +195,11 @@ export function BoardApp() {
               </Column>
             ))}
           </div>
+          <DragOverlay dropAnimation={null}>
+            {dragging && model.cards.find((c) => c.key === dragging) && (
+              <CardView card={model.cards.find((c) => c.key === dragging)!} className="card overlay" />
+            )}
+          </DragOverlay>
         </DndContext>
       )}
       {menu && (
@@ -197,21 +230,34 @@ function Column(p: { phase: Phase; cards: BoardCard[]; children(card: BoardCard)
 
 function Card(p: { card: BoardCard; onOpen(): void; onMenu(e: MouseEvent): void }) {
   const { card } = p;
-  const { setNodeRef, listeners, attributes, transform, isDragging } = useDraggable({ id: card.key });
-  const style: CSSProperties | undefined = transform
-    ? { transform: `translate(${transform.x}px, ${transform.y}px)`, zIndex: 10 }
-    : undefined;
+  // The card stays in place (dimmed) while a floating copy (DragOverlay) follows
+  // the pointer: a moved card would be clipped by its column's scroll area.
+  const { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: card.key });
   return (
-    <article
-      ref={setNodeRef}
-      style={style}
+    <CardView
+      card={card}
+      nodeRef={setNodeRef}
       className={`card${isDragging ? ' dragging' : ''}`}
-      title={`${card.cwd}${card.branch ? ` · ${card.branch}` : ''}\nClick: open in the Agents window · Right-click: more`}
+      title={`${card.cwd}${card.branch ? ` · ${card.branch}` : ''}\nClick: open in the Agents window · Drag: change phase · Right-click: more`}
       onClick={p.onOpen}
       onContextMenu={p.onMenu}
+      onMore={p.onMenu}
       {...listeners}
       {...attributes}
-    >
+    />
+  );
+}
+
+type CardViewProps = {
+  card: BoardCard;
+  className: string;
+  nodeRef?: (el: HTMLElement | null) => void;
+  onMore?(e: MouseEvent): void;
+} & Omit<React.HTMLAttributes<HTMLElement>, 'className'>;
+
+function CardView({ card, nodeRef, onMore, ...rest }: CardViewProps) {
+  return (
+    <article ref={nodeRef} {...rest}>
       <div className="card-title">{card.title}</div>
       <div className="card-meta">
         <span className={`provider provider-${card.provider}`}>{card.provider === 'claude' ? 'Claude' : 'Copilot'}</span>
@@ -219,15 +265,17 @@ function Card(p: { card: BoardCard; onOpen(): void; onMenu(e: MouseEvent): void 
         {card.branch && <span className="branch">⎇ {card.branch}</span>}
         <span className="spacer" />
         <span className="ago">{ago(card.updated)}</span>
-        <button
-          type="button"
-          className="icon more"
-          aria-label="More"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={p.onMenu}
-        >
-          ⋯
-        </button>
+        {onMore && (
+          <button
+            type="button"
+            className="icon more"
+            aria-label="More"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onMore}
+          >
+            ⋯
+          </button>
+        )}
       </div>
     </article>
   );

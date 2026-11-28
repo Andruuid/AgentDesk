@@ -13,6 +13,11 @@
     "Other"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -29,6 +34,11 @@
         "title": "Refresh Sessions",
         "category": "AgentDesk Minimal",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentdeskMinimal.chooseProjects",
+        "title": "Choose Projects on the Board…",
+        "category": "AgentDesk Minimal"
       },
       {
         "command": "agentdeskMinimal.diagnose",
