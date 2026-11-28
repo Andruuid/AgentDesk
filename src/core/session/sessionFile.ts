@@ -20,7 +20,8 @@
 //   archived: false
 //   filesTouched: []
 //   summary: null
-//   (optional, later slices: providerSessionId, billing; unknown keys are kept)
+//   (optional: providerSessionId — the SDK's own session id, written by S-36
+//   once known, resumed on reopen; billing (S-37); unknown keys are kept)
 //   ---
 //
 //   # Analyse discount rules

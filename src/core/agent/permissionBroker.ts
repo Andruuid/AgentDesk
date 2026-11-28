@@ -41,6 +41,17 @@ export interface PermissionRequest {
   canAlwaysAllow?: boolean;
   /** Proposed content, for flaggers that compare it with vault files (S-24). Not emitted. */
   content?: string;
+  /**
+   * S-36: further absolute paths the request touches (every file of a
+   * multi-file edit, the paths a shell command may read or write), for
+   * flaggers. Not emitted.
+   */
+  paths?: readonly string[];
+  /**
+   * S-36: a flag set by the provider itself (e.g. the SDK's managed policy
+   * requires a human answer); treated like a flagger's reason.
+   */
+  flag?: string;
 }
 
 /** S-24: returns why a request must be approved individually, or undefined. May be async. */
@@ -153,6 +164,7 @@ export class PermissionBroker implements Disposable {
 
   /** The first reason of the flaggers (in order); a promise when one of them is async. */
   private flagOf(r: PermissionRequest): string | undefined | Promise<string | undefined> {
+    if (r.flag) return r.flag;
     const answers: (string | undefined | PromiseLike<string | undefined>)[] = [];
     for (const f of this.flaggers) {
       let a: string | undefined | PromiseLike<string | undefined>;

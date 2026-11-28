@@ -117,6 +117,39 @@ describe('VaultSafetyModule', () => {
     expect(await copy).toBe('allow');
   });
 
+  it('S-36: flags a shell request whose SDK-found paths are in the vault, and a multi-file edit into it', () => {
+    const { broker, events } = setup();
+    void broker.request({
+      kind: 'shell',
+      tool: 'shell',
+      title: 'Run cp',
+      command: 'cp ticket.md ../repo/docs/',
+      paths: [path.join(ctxDir, 'ticket.md'), path.join(repo, 'docs')],
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'names a vault path', canAlwaysAllow: false });
+    void broker.request({
+      kind: 'edit',
+      tool: 'write',
+      title: 'Edit 2 files',
+      path: path.join(repo, 'a.ts'),
+      paths: [path.join(vault, 'notes.md')],
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'permission', flag: 'writes into the vault' });
+    broker.dispose();
+  });
+
+  it('S-36: an edit reported only afterwards (no before-content) stays in the git check, as source git', async () => {
+    const { m, recorded } = setup();
+    await m.beforeSend();
+    await fs.writeFile(path.join(repo, 'readme.md'), 'changed by the SDK\n');
+    m.onEvent({ type: 'fileEdit', path: path.join(repo, 'readme.md'), op: 'edit', phase: 'applied', diff: '' });
+    m.onEvent({ type: 'done', reason: 'completed' });
+    await m.checked;
+    expect(recorded).toEqual([
+      { file: path.join(repo, 'readme.md'), created: false, source: 'git', before: { text: 'hello\n' } },
+    ]);
+  });
+
   it('finds a vault file copied during the turn, adds it to files touched and offers Delete / Keep (AC5)', async () => {
     const { m, posts, recorded, trashed } = setup();
     await m.beforeSend();

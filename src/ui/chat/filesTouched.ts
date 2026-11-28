@@ -8,6 +8,9 @@
 // - The webview gets the whole list (`filesTouched`) on `ready` and on every
 //   change; it shows one chip per file. A chip click (`openFileTouched`)
 //   opens the diff against the baseline, or the plain file without one.
+// - S-36: an applied `fileEdit` without before-content (the Copilot SDK
+//   reported the write only afterwards) gets a `git HEAD` baseline (source
+//   `git`, `headBaseline`); the diff title says so.
 // - Reopened sessions: the list is the front-matter plus the snapshot index
 //   (absolute paths; this also covers an edit whose turn was never saved).
 
@@ -33,6 +36,11 @@ export interface FilesTouchedDeps {
   /** Opens the diff of an absolute path (snapshotContentProvider.openTouchedFile). */
   open(file: string, label: string): Promise<void>;
   readonly log: { error(message: string, ...args: unknown[]): void };
+  /**
+   * S-36: the `git HEAD` baseline of a file (core/git/headBaseline.ts), for
+   * an edit reported without its before-content; undefined = none.
+   */
+  headBaseline?(file: string): Promise<BaselineInput | undefined>;
 }
 
 export class FilesTouchedModule implements ChatModule {
@@ -56,9 +64,16 @@ export class FilesTouchedModule implements ChatModule {
 
   onEvent(e: AgentEvent): void {
     if (e.type !== 'fileEdit' || e.phase !== 'applied') return;
-    const before = e.op === 'create' ? NEW_FILE : e.before !== undefined ? { text: e.before } : undefined;
-    // S-36: an edit reported without before-content gets a `git HEAD` baseline.
-    this.record(e.path, e.op === 'create', before, 'edit');
+    if (e.op === 'create' || e.before !== undefined) {
+      this.record(e.path, e.op === 'create', e.op === 'create' ? NEW_FILE : { text: e.before! }, 'edit');
+      return;
+    }
+    // S-36: an edit reported only afterwards (no before-content) gets a `git HEAD` baseline.
+    const head = this.d.headBaseline?.(e.path).catch((err: unknown) => {
+      this.d.log.error(`Session ${this.d.doc.meta.id}: the git HEAD baseline of ${e.path} failed`, err);
+      return undefined;
+    });
+    this.record(e.path, false, head, 'git');
   }
 
   /**
@@ -66,17 +81,21 @@ export class FilesTouchedModule implements ChatModule {
    * wins). S-24: the per-turn git check calls it with `source: 'git'` and a
    * `git HEAD` baseline (or NEW_FILE) for files written by other means.
    */
-  record(file: string, created: boolean, before: BaselineInput | undefined, source: BaselineSource): void {
+  record(
+    file: string,
+    created: boolean,
+    before: BaselineInput | Promise<BaselineInput | undefined> | undefined,
+    source: BaselineSource,
+  ): void {
     const sessionId = this.d.doc.meta.id;
     if (created) this.created.add(pathKey(file));
     if (before) {
-      const prev = this.recording;
-      this.recording = Promise.all([
-        prev,
-        this.d.store.recordBaseline(sessionId, file, before, source).catch((err: unknown) => {
+      // In order (the first baseline per file wins), also when one waits for git.
+      this.recording = Promise.all([this.recording, before])
+        .then(([, b]) => (b ? this.d.store.recordBaseline(sessionId, file, b, source) : false))
+        .catch((err: unknown) => {
           this.d.log.error(`Session ${sessionId}: the snapshot of ${file} was not saved`, err);
-        }),
-      ]);
+        });
     }
     if (this.touched.add(file)) {
       this.d.doc.meta.filesTouched = this.touched.stored();

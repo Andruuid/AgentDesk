@@ -1,7 +1,8 @@
 // Files-touched diffs (S-23): the `agentdesk-snapshot:` scheme serves the
 // pre-edit baselines of core/session/snapshotStore.ts as read-only
 // documents, and `openTouchedFile` opens `vscode.diff(baseline, file)`, or
-// the plain file when the session has no baseline for it.
+// the plain file when the session has no baseline for it. S-36: a `git
+// HEAD` baseline says so in the diff title ("git HEAD ↔ now").
 //
 // URI: `agentdesk-snapshot:/<file name>?<JSON {"s": sessionId, "p": absolute path}>`.
 // The path part is only the file name, so the editor picks the language
@@ -12,7 +13,7 @@
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { SnapshotStore } from '../../core/session/snapshotStore';
+import { type Baseline, SnapshotStore } from '../../core/session/snapshotStore';
 
 export const SNAPSHOT_SCHEME = 'agentdesk-snapshot';
 
@@ -81,8 +82,20 @@ export async function openTouchedFile(
     await vscode.window.showTextDocument(left, { preview: true });
     return;
   }
-  const since = baseline.kind === 'new' ? 'new file' : 'before session';
-  await vscode.commands.executeCommand('vscode.diff', left, fileUri, `${label} (${since} ↔ now)`, { preview: true });
+  await vscode.commands.executeCommand('vscode.diff', left, fileUri, diffTitle(label, baseline), { preview: true });
+}
+
+/** S-36: a `git HEAD` baseline (a write reported only afterwards, or made through a shell) is labelled as such. */
+export function diffTitle(label: string, baseline: Baseline): string {
+  const since =
+    baseline.source === 'git'
+      ? baseline.kind === 'new'
+        ? 'not in git HEAD'
+        : 'git HEAD'
+      : baseline.kind === 'new'
+        ? 'new file'
+        : 'before session';
+  return `${label} (${since} ↔ now)`;
 }
 
 function parseQuery(query: string): { s: string; p: string } | undefined {
