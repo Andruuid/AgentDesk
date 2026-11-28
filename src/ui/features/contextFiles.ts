@@ -9,14 +9,21 @@
 //   the item, the active item first. The file must be in the item's
 //   `context/` or in one of its project's repos (pin format:
 //   core/context/pins.ts).
-// - The detail panel pins / unpins through `contextActions`.
+// - The detail panel pins / unpins through `contextActions`, and drops
+//   (S-14) go through the same copy path: `addPaths` for VS Code Explorer
+//   URIs, `acceptDrops` + `addBytes` for files streamed from the OS.
 //
 // Pins are written to `item.md` `pinned[]` (itemRepo.setItemPin); the
 // catalog is told right away so the panel and later sessions see them.
 
 import * as vscode from 'vscode';
 import { contextPin, pinForPath, samePin, type PinBase } from '../../core/context/pins';
-import { addContextFile, contextSourceSizes, LARGE_CONTEXT_FILE_BYTES } from '../../core/vault/contextRepo';
+import {
+  addContextBytes,
+  addContextFile,
+  contextSourceSizes,
+  LARGE_CONTEXT_FILE_BYTES,
+} from '../../core/vault/contextRepo';
 import { itemLabel, setItemPin, type ItemEntry } from '../../core/vault/itemRepo';
 import { VaultLockedError } from '../../core/vault/writeLock';
 import type { AgentDeskNode } from '../tree/agentDeskTree';
@@ -32,6 +39,15 @@ export interface ItemContextActions {
   addFiles(itemId: string): Promise<void>;
   pinContextFile(itemId: string, name: string): Promise<void>;
   unpin(itemId: string, pin: string): Promise<void>;
+  /** Drop from VS Code's Explorer (S-14): copy these files (same path as "Add Files…"). */
+  addPaths(itemId: string, paths: readonly string[]): Promise<void>;
+  /**
+   * Drop from the OS (S-14), before any bytes are sent: which files to
+   * accept (asks about > 50 MB; all false when the vault is read-only).
+   */
+  acceptDrops(itemId: string, files: readonly { name: string; size: number }[]): Promise<boolean[]>;
+  /** Writes one accepted dropped file; its name in `context/`, or undefined when it failed (shown). */
+  addBytes(itemId: string, name: string, chunks: AsyncIterable<Uint8Array>): Promise<string | undefined>;
 }
 
 export function contextActions(ctx: FeatureContext): ItemContextActions {
@@ -48,6 +64,23 @@ export function contextActions(ctx: FeatureContext): ItemContextActions {
     unpin: async (itemId, pin) => {
       const item = entry(itemId);
       if (item) await setPin(ctx, item, pin, false);
+    },
+    addPaths: async (itemId, paths) => {
+      const item = entry(itemId);
+      if (item) await addPaths(ctx, item, paths);
+    },
+    acceptDrops: async (itemId, files) => {
+      const none = files.map(() => false);
+      if (!entry(itemId)) return none;
+      if (!ctx.writeLock.isWritable) {
+        showLocked(ctx);
+        return none;
+      }
+      return (await confirmLarge(files)) ?? none;
+    },
+    addBytes: async (itemId, name, chunks) => {
+      const item = entry(itemId);
+      return item ? addBytes(ctx, item, name, chunks) : undefined;
     },
   };
 }
@@ -90,23 +123,24 @@ async function addFiles(ctx: FeatureContext, item: ItemEntry): Promise<void> {
     openLabel: 'Add to Context',
     title: `AgentDesk: Add Context Files to ${itemLabel(item)}`,
   });
-  if (!picked?.length) return;
-  const sizes = await contextSourceSizes(picked.map((u) => u.fsPath));
-  let sources = sizes.filter((s) => s.size !== undefined);
-  for (const s of sizes) if (s.size === undefined) ctx.log.warn(`Add Context Files: ${s.path} is not a file, skipped`);
-  const large = sources.filter((s) => s.size! > LARGE_CONTEXT_FILE_BYTES);
-  if (large.length) {
-    const list = large.map((s) => `${baseName(s.path)} (${Math.round(s.size! / (1024 * 1024))} MB)`).join(', ');
-    const copy = large.length === 1 ? 'Copy It' : 'Copy Them';
-    const answer = await vscode.window.showWarningMessage(
-      `AgentDesk: ${large.length === 1 ? 'this file is' : 'these files are'} over 50 MB: ${list}. Copy into the vault anyway?`,
-      { modal: true },
-      copy,
-      'Skip Large Files',
+  if (picked?.length)
+    await addPaths(
+      ctx,
+      item,
+      picked.map((u) => u.fsPath),
     );
-    if (answer === undefined) return; // cancelled: copy nothing
-    if (answer !== copy) sources = sources.filter((s) => !large.includes(s));
-  }
+}
+
+/** Copies files from disk into `context/` ("Add Files…", a drop from VS Code's Explorer). */
+async function addPaths(ctx: FeatureContext, item: ItemEntry, paths: readonly string[]): Promise<void> {
+  if (!ctx.writeLock.isWritable) return showLocked(ctx);
+  const sizes = await contextSourceSizes(paths);
+  const files = sizes.filter((s) => s.size !== undefined).map((s) => ({ name: baseName(s.path), size: s.size! }));
+  const readable = sizes.filter((s) => s.size !== undefined);
+  for (const s of sizes) if (s.size === undefined) ctx.log.warn(`Add Context Files: ${s.path} is not a file, skipped`);
+  const keep = await confirmLarge(files);
+  if (!keep) return;
+  const sources = readable.filter((_, i) => keep[i]);
   if (!sources.length) return;
   const failed: string[] = [];
   await vscode.window.withProgress(
@@ -129,6 +163,48 @@ async function addFiles(ctx: FeatureContext, item: ItemEntry): Promise<void> {
     },
   );
   if (failed.length) void vscode.window.showErrorMessage(`AgentDesk: not copied — ${failed.join('; ')}`);
+}
+
+/**
+ * Asks once about files over 50 MB. Per file: copy it or not; undefined
+ * when the question was cancelled (copy nothing).
+ */
+async function confirmLarge(files: readonly { name: string; size: number }[]): Promise<boolean[] | undefined> {
+  const large = files.filter((f) => f.size > LARGE_CONTEXT_FILE_BYTES);
+  if (!large.length) return files.map(() => true);
+  const list = large.map((f) => `${f.name} (${Math.round(f.size / (1024 * 1024))} MB)`).join(', ');
+  const copy = large.length === 1 ? 'Copy It' : 'Copy Them';
+  const answer = await vscode.window.showWarningMessage(
+    `AgentDesk: ${large.length === 1 ? 'this file is' : 'these files are'} over 50 MB: ${list}. Copy into the vault anyway?`,
+    { modal: true },
+    copy,
+    'Skip Large Files',
+  );
+  if (answer === undefined) return undefined; // cancelled: copy nothing
+  return files.map((f) => answer === copy || f.size <= LARGE_CONTEXT_FILE_BYTES);
+}
+
+/** Writes streamed bytes (a drop from the OS) into `context/`; the saved name, or undefined when it failed (shown). */
+async function addBytes(
+  ctx: FeatureContext,
+  item: ItemEntry,
+  name: string,
+  chunks: AsyncIterable<Uint8Array>,
+): Promise<string | undefined> {
+  try {
+    const a = await addContextBytes(item.dir, name, chunks, deps(ctx));
+    if (a.name !== name) ctx.log.info(`Drop: ${name} saved as ${a.name} (name taken)`);
+    return a.name;
+  } catch (err) {
+    if (err instanceof VaultLockedError) {
+      showLocked(ctx);
+      return undefined;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    ctx.log.error(`Drop: copying ${name} failed: ${message}`, err);
+    void vscode.window.showErrorMessage(`AgentDesk: ${name} not copied — ${message}`);
+    return undefined;
+  }
 }
 
 async function setPin(ctx: FeatureContext, item: ItemEntry, pin: string, on: boolean): Promise<void> {

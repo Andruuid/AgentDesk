@@ -6,8 +6,26 @@
 // The host pushes a whole ItemView whenever the item, its sessions, its
 // files (item.md body, context/, handoff.md) or the live status change.
 // The view has one field per panel section, so later slices append:
-// S-13 context-file actions and pins (done), S-14 drop, S-26 handoff / Continue /
-// files touched.
+// S-13 context-file actions and pins (done), S-14 drop (done), S-26 handoff /
+// Continue / files touched.
+//
+// Drop (S-14). A drop from VS Code's Explorer carries URIs (`dropUris`); the
+// host copies from disk like "Add Files…". A drop from the OS carries File
+// objects, which only the webview can read, so their bytes are streamed:
+//   webview: dropFiles [{transferId, name, size}]   (host asks about > 50 MB)
+//   host:    dropAccept {transferId} | dropDone {transferId, ok: false}
+//   webview: dropChunk {transferId, index, data} …  (≤ DROP_WINDOW unacked)
+//   host:    dropAck {transferId, index}            (chunk written)
+//   webview: dropEnd {transferId, count} | dropAbort {transferId}
+//   host:    dropDone {transferId, ok, name?}
+// Chunks are DROP_CHUNK_BYTES, base64 in a string. VS Code (≥ 1.57) can
+// also transfer ArrayBuffers through postMessage, but how they arrive on the
+// host (ArrayBuffer, Uint8Array or a serialized object) is not documented
+// as stable; a base64 string validates with zod and costs ~33 % more bytes,
+// which is fine for context files. The host turns the chunks into the
+// async iterable of contextRepo.addContextBytes (core/vault/chunkStream.ts):
+// a transfer that is aborted, out of order, short, or cut off by closing or
+// hiding the panel leaves no file.
 
 import { z } from 'zod';
 
@@ -32,6 +50,13 @@ export type ItemContextFile = z.infer<typeof itemContextFileSchema>;
 
 /** A `pinned[]` entry (S-13): `vault:context/<file>` or `repo:<repo-name>/<path>`. */
 const pin = z.string().min(1).max(4096);
+
+/** Raw bytes per dropped-file chunk (S-14). */
+export const DROP_CHUNK_BYTES = 256 * 1024;
+/** Chunks the webview sends before waiting for an ack (S-14). */
+export const DROP_WINDOW = 4;
+const transferId = z.string().min(1).max(100);
+const base64Chunk = z.string().max(Math.ceil(DROP_CHUNK_BYTES / 3) * 4);
 
 export const itemPinSchema = z.strictObject({
   /** The entry as stored in `item.md`. */
@@ -103,6 +128,33 @@ export const itemWebviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('pinContextFile'), name: z.string().min(1).max(500) }),
   /** Remove an entry from `pinned[]` (S-13). */
   z.strictObject({ type: z.literal('unpin'), pin }),
+  /** Drop from VS Code's Explorer (S-14): resource URIs; the host copies the `file:` ones. */
+  z.strictObject({ type: z.literal('dropUris'), uris: z.array(z.string().min(1).max(8192)).min(1).max(1000) }),
+  /** Drop from the OS (S-14): the files the webview will stream once accepted. */
+  z.strictObject({
+    type: z.literal('dropFiles'),
+    files: z
+      .array(
+        z.strictObject({
+          transferId,
+          name: z.string().min(1).max(1000),
+          size: z.number().int().nonnegative(),
+        }),
+      )
+      .min(1)
+      .max(1000),
+  }),
+  z.strictObject({
+    type: z.literal('dropChunk'),
+    transferId,
+    index: z.number().int().nonnegative(),
+    /** Base64 of at most DROP_CHUNK_BYTES bytes. */
+    data: base64Chunk,
+  }),
+  /** All `count` chunks sent. */
+  z.strictObject({ type: z.literal('dropEnd'), transferId, count: z.number().int().nonnegative() }),
+  /** The webview could not read the file: discard it. */
+  z.strictObject({ type: z.literal('dropAbort'), transferId }),
 ]);
 export type ItemWebviewToHost = z.infer<typeof itemWebviewToHostSchema>;
 
@@ -112,6 +164,12 @@ export const itemHostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('view'), view: itemViewSchema }),
   /** The work item is no longer in the vault (deleted, moved). */
   z.strictObject({ type: z.literal('gone') }),
+  /** Start streaming this dropped file (S-14). */
+  z.strictObject({ type: z.literal('dropAccept'), transferId }),
+  /** Chunk `index` was written; the webview may send more. */
+  z.strictObject({ type: z.literal('dropAck'), transferId, index: z.number().int().nonnegative() }),
+  /** Transfer finished: `ok` with the name in `context/`, or refused / failed (stop sending). */
+  z.strictObject({ type: z.literal('dropDone'), transferId, ok: z.boolean(), name: z.string().optional() }),
 ]);
 export type ItemHostToWebview = z.infer<typeof itemHostToWebviewSchema>;
 
