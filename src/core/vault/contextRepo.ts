@@ -19,8 +19,11 @@
 // a name already in `context/` (any case) gets `-2`, `-3`, … before the
 // extension (`spec-2.pdf`). Files over LARGE_CONTEXT_FILE_BYTES are not
 // refused here: the UI asks first, using `contextSourceSizes`.
+//
+// S-25: `listContextEntries` lists the files of `context/` (sub-folders
+// too) for `#context` mentions.
 
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { constants as fsConstants, type Dirent, promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { atomicTempPath, isAtomicTempFile } from './atomicWrite';
 import { CONTEXT_DIR } from './itemRepo';
@@ -46,6 +49,45 @@ export interface AddedContextFile {
 
 export function contextDir(itemDir: string): string {
   return path.join(itemDir, CONTEXT_DIR);
+}
+
+export interface ContextEntry {
+  /** Relative to `context/`, forward slashes. */
+  readonly path: string;
+  readonly size: number;
+}
+
+/**
+ * The files in the item's `context/` folder and its sub-folders (at most
+ * `max`, depth 6), sorted by path; [] when the folder is missing. Temp
+ * files of a running copy are skipped.
+ */
+export async function listContextEntries(itemDir: string, max = 1000): Promise<ContextEntry[]> {
+  const out: ContextEntry[] = [];
+  const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (out.length >= max || isAtomicTempFile(e.name)) continue;
+      const abs = path.join(dir, e.name);
+      const relPath = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (depth < 6) await walk(abs, relPath, depth + 1);
+      } else if (e.isFile()) {
+        const size = await fs.stat(abs).then(
+          (st) => st.size,
+          () => undefined,
+        );
+        if (size !== undefined) out.push({ path: relPath, size });
+      }
+    }
+  };
+  await walk(contextDir(itemDir), '', 0);
+  return out.sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
 }
 
 /** Size and kind of each source path; `size` undefined when it is not a readable file. */

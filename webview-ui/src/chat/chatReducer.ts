@@ -8,10 +8,14 @@
 // S-23: `filesTouched` replaces the session's files-touched chips.
 // S-24: `vaultCopy` adds a red vault-copy notice (`vault:<id>`) or updates
 // the one with that id in place.
+// S-25: a user message carries the names of its attached files
+// (`attachments`, shown as chips); `mentionResults` holds the latest
+// suggestions for the mention popup (MentionInput matches its requestId).
 
 import type {
   ChatHeaderInfo,
   HistoryItem,
+  MentionItem,
   ModelOption,
   StreamEvent,
   TouchedFileView,
@@ -57,6 +61,16 @@ export interface ChatMessage {
   tool?: ToolEntry;
   permission?: PermissionEntry;
   vaultCopy?: VaultCopyView;
+  /** S-25: names of the files attached to a user message (`@src/a.ts`, `#ticket.md`). */
+  attachments?: string[];
+}
+
+/** The host's answer to the last mention query (S-25). */
+export interface MentionResults {
+  requestId: number;
+  kind: 'file' | 'context';
+  items: MentionItem[];
+  empty?: string;
 }
 
 export interface ChatState {
@@ -76,6 +90,8 @@ export interface ChatState {
   models?: ModelsState;
   /** Files touched by the session (S-23), one chip each. */
   filesTouched: TouchedFileView[];
+  /** S-25: suggestions for the mention popup. */
+  mentionResults?: MentionResults;
 }
 
 export interface ModelsState {
@@ -95,7 +111,7 @@ export type ChatAction =
       readOnly?: boolean;
     }
   | { type: 'title'; title: string }
-  | { type: 'userSent'; text: string }
+  | { type: 'userSent'; text: string; attachments?: string[] }
   | { type: 'stream'; events: StreamEvent[] }
   | { type: 'notice'; level: Level; text: string }
   | { type: 'header'; header: ChatHeaderInfo }
@@ -109,7 +125,8 @@ export type ChatAction =
   /** The user picked a model; shown at once, the host confirms with `models`. */
   | { type: 'modelPicked'; model: string }
   | { type: 'filesTouched'; files: TouchedFileView[] }
-  | { type: 'vaultCopy'; notice: VaultCopyView };
+  | { type: 'vaultCopy'; notice: VaultCopyView }
+  | ({ type: 'mentionResults' } & MentionResults);
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -143,7 +160,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         busy: true,
         status: 'running',
         nextUserId: state.nextUserId + 1,
-        messages: [...state.messages, { id: `user:${state.nextUserId}`, role: 'user', text: action.text }],
+        messages: [
+          ...state.messages,
+          {
+            id: `user:${state.nextUserId}`,
+            role: 'user',
+            text: action.text,
+            ...(action.attachments?.length ? { attachments: action.attachments } : {}),
+          },
+        ],
       };
     case 'stream':
       return action.events.reduce(applyEvent, state);
@@ -165,6 +190,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
     case 'filesTouched':
       return { ...state, filesTouched: action.files };
+    case 'mentionResults': {
+      const { type: _type, ...results } = action;
+      return { ...state, mentionResults: results };
+    }
     case 'vaultCopy': {
       const id = `vault:${action.notice.id}`;
       const msg: ChatMessage = { id, role: 'vaultCopy', text: '', level: 'error', vaultCopy: action.notice };
@@ -269,7 +298,13 @@ function settle(m: ChatMessage): ChatMessage {
 }
 
 function fromHistory(h: HistoryItem, i: number): ChatMessage {
-  const base: ChatMessage = { id: `history:${i}`, role: h.role, text: h.text, ...(h.level ? { level: h.level } : {}) };
+  const base: ChatMessage = {
+    id: `history:${i}`,
+    role: h.role,
+    text: h.text,
+    ...(h.level ? { level: h.level } : {}),
+    ...(h.attachments?.length ? { attachments: h.attachments } : {}),
+  };
   if (h.tool) {
     const { ok, ...t } = h.tool;
     return { ...base, id: `tool:${t.callId}`, tool: { ...t, status: ok ? 'ok' : 'failed' } };

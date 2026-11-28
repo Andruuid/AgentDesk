@@ -7,19 +7,34 @@
 // register here with `register(module)`: persistence (sessionPersistence.ts,
 // S-19), header (chatHeaderInfo.ts, S-20), model choice (modelChoice.ts,
 // S-20), status (S-21), permissions (permissions.ts, S-22), files touched
-// (filesTouched.ts, S-23), vault safety (vaultSafety.ts, S-24); later mentions (S-25), handoff (S-26), provider
-// event mapping (S-35+).
+// (filesTouched.ts, S-23), vault safety (vaultSafety.ts, S-24), mentions
+// (mentions.ts, S-25: reads the files a `send` mentions before the turn);
+// later handoff (S-26), provider event mapping (S-35+).
 
 import type * as vscode from 'vscode';
 import { StreamBatcher } from '../../core/chat/streamBatcher';
-import type { AgentEvent, AgentSession } from '../../providers/types';
-import { forWebview, type HistoryItem, type HostToWebview, isStreamEvent } from '../../shared/protocol/chat';
+import type { AgentEvent, AgentSession, Attachment } from '../../providers/types';
+import {
+  forWebview,
+  type HistoryItem,
+  type HostToWebview,
+  isStreamEvent,
+  type Mention,
+} from '../../shared/protocol/chat';
 import type { ChatPanel, SessionMessage } from '../webviews/chatPanel';
 
 /** A concern plugged into the controller. Every hook is optional. */
 export interface ChatModule {
-  /** The user sent `text`; called before it goes to the session. */
-  onUserMessage?(text: string): void;
+  /**
+   * The user sent `text`; called before it goes to the session. S-25:
+   * `attachments` = names of the files attached to it.
+   */
+  onUserMessage?(text: string, attachments: readonly string[]): void;
+  /**
+   * S-25: reads the files a message mentions (mentions.ts). The first
+   * module that has it is used; files it can't attach are left out.
+   */
+  attachments?(mentions: readonly Mention[]): Promise<Attachment[]>;
   /**
    * S-24: work that must finish before the turn starts (the per-turn git
    * snapshot). The message goes to the session once every module's promise
@@ -135,30 +150,16 @@ export class ChatController {
       case 'send': {
         const session = this.o.session;
         if (!session) return this.notice('info', 'This session is read-only.');
-        for (const m of this.modules) this.safe(() => m.onUserMessage?.(msg.text));
-        const send = (): void => {
-          if (this.disposed) return;
-          session.send(msg.text).catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            this.o.log.error(`Chat ${this.o.sessionId}: send failed: ${message}`, err);
-            this.dispatch({ type: 'error', code: 'unknown', message, retryable: true });
-          });
-        };
-        const gates: Promise<unknown>[] = [];
-        for (const m of this.modules) {
-          this.safe(() => {
-            const g = m.beforeSend?.();
-            if (g)
-              gates.push(g.catch((err: unknown) => this.o.log.error(`Chat ${this.o.sessionId}: before send`, err)));
-          });
-        }
-        if (!gates.length) return send();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<void>((r) => (timer = setTimeout(r, BEFORE_SEND_TIMEOUT_MS)));
-        void Promise.race([Promise.all(gates), timeout]).then(() => {
-          clearTimeout(timer);
-          send();
-        });
+        const mentions = msg.mentions ?? [];
+        const reader = mentions.length ? this.modules.find((m) => m.attachments) : undefined;
+        if (!reader) return this.startTurn(session, msg.text, []);
+        void reader.attachments!(mentions).then(
+          (attachments) => this.startTurn(session, msg.text, attachments),
+          (err: unknown) => {
+            this.o.log.error(`Chat ${this.o.sessionId}: reading the attached files failed`, err);
+            this.startTurn(session, msg.text, []);
+          },
+        );
         return;
       }
       case 'abort':
@@ -167,6 +168,35 @@ export class ChatController {
       default:
         for (const m of this.modules) this.safe(() => m.onWebviewMessage?.(msg));
     }
+  }
+
+  /** Records the message, waits for the `beforeSend` gates, then runs the turn. */
+  private startTurn(session: AgentSession, text: string, attachments: readonly Attachment[]): void {
+    if (this.disposed) return;
+    const names = attachments.map((a) => a.name);
+    for (const m of this.modules) this.safe(() => m.onUserMessage?.(text, names));
+    const send = (): void => {
+      if (this.disposed) return;
+      session.send(text, attachments.length ? attachments : undefined).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.o.log.error(`Chat ${this.o.sessionId}: send failed: ${message}`, err);
+        this.dispatch({ type: 'error', code: 'unknown', message, retryable: true });
+      });
+    };
+    const gates: Promise<unknown>[] = [];
+    for (const m of this.modules) {
+      this.safe(() => {
+        const g = m.beforeSend?.();
+        if (g) gates.push(g.catch((err: unknown) => this.o.log.error(`Chat ${this.o.sessionId}: before send`, err)));
+      });
+    }
+    if (!gates.length) return send();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((r) => (timer = setTimeout(r, BEFORE_SEND_TIMEOUT_MS)));
+    void Promise.race([Promise.all(gates), timeout]).then(() => {
+      clearTimeout(timer);
+      send();
+    });
   }
 
   private dispatch(e: AgentEvent): void {

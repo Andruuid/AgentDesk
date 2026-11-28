@@ -142,3 +142,25 @@ describe('chat protocol S-22', () => {
     expect(forWebview(small)).toBe(small);
   });
 });
+
+describe('chat protocol: mentions (S-25)', () => {
+  it('accepts mentions on send, mention queries and results; rejects bad ones', () => {
+    expect(parseWebviewMessage({ type: 'send', text: 'hi', mentions: [{ kind: 'file', path: 'src/a.ts' }] }).ok).toBe(
+      true,
+    );
+    expect(parseWebviewMessage({ type: 'send', text: 'hi', mentions: [{ kind: 'url', path: 'x' }] }).ok).toBe(false);
+    expect(parseWebviewMessage({ type: 'mentionQuery', kind: 'context', text: 'tic', requestId: 3 }).ok).toBe(true);
+    expect(parseWebviewMessage({ type: 'mentionQuery', kind: 'file', text: 'a', requestId: -1 }).ok).toBe(false);
+    expect(
+      parseHostMessage({
+        type: 'mentionResults',
+        requestId: 3,
+        kind: 'context',
+        items: [{ path: 'spec.pdf', label: 'spec.pdf', disabledReason: 'PDF: not attachable yet' }],
+      }).ok,
+    ).toBe(true);
+    expect(
+      parseHostMessage({ type: 'mentionResults', requestId: 1, kind: 'file', items: [], empty: 'No work item' }).ok,
+    ).toBe(true);
+  });
+});

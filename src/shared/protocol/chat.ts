@@ -16,6 +16,30 @@ export const WEBVIEW_INPUT_MAX = 4 * 1024;
 const toolKind = z.enum(['read', 'edit', 'shell', 'search', 'web', 'mcp', 'other']);
 const permissionDecision = z.enum(['allow', 'allowAlways', 'deny']);
 
+/** Most files attached to one message (S-25). */
+export const MAX_MENTIONS = 20;
+const mentionKind = z.enum(['file', 'context']);
+
+/**
+ * A chosen `@file` (path relative to the session cwd) or `#context` file
+ * (relative to the work item's `context/`), sent with the message (S-25).
+ */
+export const mentionSchema = z.strictObject({ kind: mentionKind, path: z.string().min(1).max(4096) });
+export type Mention = z.infer<typeof mentionSchema>;
+
+/** One suggestion in the mention popup (S-25). */
+export const mentionItemSchema = z.strictObject({
+  /** Sent back as the mention's `path`. */
+  path: z.string(),
+  /** Shown: the file name. */
+  label: z.string(),
+  /** Shown dimmed: the folder. */
+  detail: z.string().optional(),
+  /** Set when the file can't be attached (e.g. "PDF: not attachable yet"); the item can't be chosen. */
+  disabledReason: z.string().optional(),
+});
+export type MentionItem = z.infer<typeof mentionItemSchema>;
+
 // ---- webview → extension ----------------------------------------------------
 
 export const webviewToHostSchema = z.discriminatedUnion('type', [
@@ -26,6 +50,15 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
       .string()
       .max(MAX_PROMPT)
       .refine((s) => s.trim().length > 0, 'Message is empty.'),
+    /** S-25: files to attach to this message. */
+    mentions: z.array(mentionSchema).max(MAX_MENTIONS).optional(),
+  }),
+  /** S-25: the user typed `@text` (kind file) or `#text` (kind context); answered by `mentionResults`. */
+  z.strictObject({
+    type: z.literal('mentionQuery'),
+    kind: mentionKind,
+    text: z.string().max(500),
+    requestId: z.number().int().nonnegative(),
   }),
   /** Stop: cancels the running turn; the partial text stays. */
   z.strictObject({ type: z.literal('abort') }),
@@ -158,6 +191,8 @@ export const historyItemSchema = z.strictObject({
   level: noticeLevel.optional(),
   tool: toolViewSchema.optional(),
   permission: z.strictObject({ decision: permissionDecision, by: z.enum(['user', 'rule']) }).optional(),
+  /** S-25: names of the files attached to a user message (`@src/a.ts`, `#ticket.md`), shown as chips. */
+  attachments: z.array(z.string()).max(100).optional(),
 });
 export type HistoryItem = z.infer<typeof historyItemSchema>;
 
@@ -247,6 +282,17 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
   /** A vault-copy notice (S-24), added or updated by `id`. */
   z.strictObject({ type: z.literal('vaultCopy'), notice: vaultCopySchema }),
+  /**
+   * S-25: suggestions for the `mentionQuery` with this `requestId`.
+   * `empty` is shown instead of a list (e.g. "No work item" for `#` in an Inbox session).
+   */
+  z.strictObject({
+    type: z.literal('mentionResults'),
+    requestId: z.number(),
+    kind: mentionKind,
+    items: z.array(mentionItemSchema).max(100),
+    empty: z.string().optional(),
+  }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
 

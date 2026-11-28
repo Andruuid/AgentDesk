@@ -13,6 +13,8 @@
 // (or a rule's `permissionResolved` alone) → a `permission` turn.
 // `fileEdit` with `phase: 'applied'` → a `fileEdit` turn with a unified
 // diff (built from before/after when the provider gives none).
+// S-25: a user turn lists the names of its attached files (`attachments`);
+// their content is in the request only, never in the transcript.
 
 import { unifiedDiff } from '../agent/unifiedDiff';
 import type { AgentEvent, HistoryTurn, ToolKind } from '../../providers/types';
@@ -45,9 +47,15 @@ export class TranscriptRecorder {
     return firstExchange(this.doc.turns) !== undefined;
   }
 
-  userMessage(text: string): void {
+  /** S-25: `attachments` = names of the attached files (`@src/a.ts`, `#ticket.md`), never their content. */
+  userMessage(text: string, attachments?: readonly string[]): void {
     this.assistantByMessage.clear();
-    this.push({ kind: 'user', text, at: this.stamp() });
+    this.push({
+      kind: 'user',
+      text,
+      at: this.stamp(),
+      ...(attachments?.length ? { attachments: [...attachments] } : {}),
+    });
   }
 
   /** Records one event. Returns 'turnEnd' after `done` / `error`: time to save. */

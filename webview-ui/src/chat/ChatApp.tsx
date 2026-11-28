@@ -1,10 +1,11 @@
-import { type FormEvent, type KeyboardEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
-import { type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
+import { type FormEvent, memo, useEffect, useReducer, useRef, useState } from 'react';
+import { type Mention, type WebviewToHost, parseHostMessage } from '../../../src/shared/protocol/chat';
 import { ChatHeader } from './ChatHeader';
 import { type ChatMessage, chatReducer, initialChatState } from './chatReducer';
 import { PostContext } from './CodeBlock';
 import { FilesTouched } from './FilesTouched';
 import { Markdown } from './Markdown';
+import { MentionInput, mentionLabel } from './MentionInput';
 import { PermissionPrompt } from './PermissionPrompt';
 import { ToolCall } from './ToolCall';
 import { VaultCopyNotice } from './VaultCopyNotice';
@@ -16,6 +17,8 @@ export interface ChatAppProps {
 export function ChatApp({ post }: ChatAppProps) {
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [draft, setDraft] = useState('');
+  /** S-25: files chosen with `@` / `#` for the next message. */
+  const [mentions, setMentions] = useState<Mention[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -40,13 +43,10 @@ export function ChatApp({ post }: ChatAppProps) {
     e?.preventDefault();
     const text = draft;
     if (!text.trim() || state.busy || state.readOnly) return;
-    dispatch({ type: 'userSent', text });
-    post({ type: 'send', text });
+    dispatch({ type: 'userSent', text, attachments: mentions.map(mentionLabel) });
+    post({ type: 'send', text, ...(mentions.length ? { mentions } : {}) });
     setDraft('');
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) send(e);
+    setMentions([]);
   };
 
   return (
@@ -74,16 +74,20 @@ export function ChatApp({ post }: ChatAppProps) {
         </main>
         <FilesTouched files={state.filesTouched} onOpen={(file) => post({ type: 'openFileTouched', file })} />
         <form className="chat-input" onSubmit={send}>
-          <textarea
+          <MentionInput
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
+            onChange={setDraft}
+            mentions={mentions}
+            onMentionsChange={setMentions}
+            results={state.mentionResults}
+            onQuery={(kind, text, requestId) => post({ type: 'mentionQuery', kind, text, requestId })}
+            onSubmit={() => send()}
             placeholder={
-              state.readOnly ? 'This session is read-only.' : 'Message (Enter to send, Shift+Enter for a new line)'
+              state.readOnly
+                ? 'This session is read-only.'
+                : 'Message (Enter to send, Shift+Enter for a new line, @ for files, # for context)'
             }
             disabled={state.readOnly}
-            rows={3}
-            aria-label="Message"
           />
           {state.busy ? (
             <button type="button" className="secondary" onClick={() => post({ type: 'abort' })}>
@@ -113,5 +117,18 @@ const Message = memo(function Message({ message, readOnly }: { message: ChatMess
   ]
     .filter(Boolean)
     .join(' ');
-  return <div className={cls}>{message.role === 'assistant' ? <Markdown text={message.text} /> : message.text}</div>;
+  return (
+    <div className={cls}>
+      {message.role === 'assistant' ? <Markdown text={message.text} /> : message.text}
+      {message.attachments && message.attachments.length > 0 && (
+        <div className="mention-chips sent" aria-label="Attached files">
+          {message.attachments.map((name) => (
+            <span key={name} className="chip mention-chip" title={name}>
+              {name}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 });

@@ -9,7 +9,7 @@ import { inboxSessionsDir, readSession, SessionFileWriter } from '../../core/vau
 import { SharedLock } from '../../core/vault/sharedLock';
 import { WriteLock } from '../../core/vault/writeLock';
 import type { AgentEvent, AgentProvider } from '../../providers/types';
-import { type PersistenceDeps, SessionPersistence } from './sessionPersistence';
+import { historyItems, type PersistenceDeps, SessionPersistence } from './sessionPersistence';
 
 let root: string;
 let deps: PersistenceDeps;
@@ -125,5 +125,25 @@ describe('SessionPersistence', () => {
     deps.writeLock.unlock();
     await exchange(p, 'q3', 'a3', 3);
     expect((await readSession(writer.file!)).turns).toHaveLength(6);
+  });
+
+  it('records the names of attached files on the user turn, not their content (S-25)', async () => {
+    const { p, writer } = setup();
+    p.onUserMessage('look at these', ['@src/checkout.ts', '#ticket.md']);
+    for (const e of [
+      { type: 'turnStart', turnId: 't1' },
+      { type: 'message', messageId: 'm1', text: 'ok' },
+      { type: 'done', reason: 'completed' },
+    ] as AgentEvent[])
+      p.onEvent(e);
+    await settle();
+    const raw = await fs.readFile(writer.file!, 'utf8');
+    expect(raw).toContain('"attachments":["@src/checkout.ts","#ticket.md"]');
+    const parsed = await readSession(writer.file!);
+    expect(historyItems(parsed.turns)[0]).toEqual({
+      role: 'user',
+      text: 'look at these',
+      attachments: ['@src/checkout.ts', '#ticket.md'],
+    });
   });
 });
