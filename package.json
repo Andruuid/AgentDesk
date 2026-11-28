@@ -310,6 +310,16 @@
           "command": "agentdesk.clearTreeFilter",
           "when": "view == agentdesk.tree && agentdesk.treeFiltered",
           "group": "navigation@2"
+        },
+        {
+          "command": "agentdesk.openBoard",
+          "when": "view == agentdesk.tree",
+          "group": "navigation@3"
+        },
+        {
+          "command": "agentdesk.search",
+          "when": "view == agentdesk.tree",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
