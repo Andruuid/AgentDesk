@@ -1,0 +1,42 @@
+// "AgentDesk: Open Board" (S-10): one kanban board panel per window;
+// running the command again reveals it. S-11 adds filters and live dots,
+// S-12 wires card clicks (`openItem`) to the detail panel.
+
+import * as vscode from 'vscode';
+import { BoardPanel } from '../webviews/boardPanel';
+import type { Feature } from './index';
+import { configuredPhases } from './items';
+
+export const OPEN_BOARD_COMMAND = 'agentdesk.openBoard';
+
+export const boardFeature: Feature = {
+  id: 'board',
+  activate(ctx) {
+    let panel: BoardPanel | undefined;
+    const warned = new Set<string>();
+    const warnOnce = (w: string): void => {
+      if (warned.has(w)) return;
+      warned.add(w);
+      ctx.log.warn(w);
+    };
+    const open = (): void => {
+      if (panel) return panel.reveal();
+      const created = BoardPanel.create({
+        extension: ctx.extension,
+        log: ctx.log,
+        catalog: ctx.catalog,
+        writeLock: ctx.writeLock,
+        vaultLock: ctx.vaultLock,
+        phases: () => configuredPhases(warnOnce),
+        itemChanged: (file) => ctx.catalog.applyChanges([{ path: file, kind: 'changed' }]),
+      });
+      created.onDidDispose(() => {
+        if (panel === created) panel = undefined;
+      });
+      panel = created;
+    };
+    ctx.extension.subscriptions.push(vscode.commands.registerCommand(OPEN_BOARD_COMMAND, open), {
+      dispose: () => panel?.dispose(),
+    });
+  },
+};
