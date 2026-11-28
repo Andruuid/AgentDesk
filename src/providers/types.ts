@@ -75,6 +75,22 @@ export interface AgentSession {
   /** Stops the running turn; the turn then ends with `done { reason: 'aborted' }`. */
   abort(): Promise<void>;
   dispose(): Promise<void>;
+  /**
+   * Optional (S-20): the next turn uses `model` (an id from `listModels`).
+   * The provider then reports the model it really used with a `session`
+   * event, so the transcript records it.
+   */
+  setModel?(model: string): void;
+}
+
+/** One model a provider offers (S-20 model picker). */
+export interface ModelInfo {
+  /** Passed back as `StartSessionOptions.model` / `setModel`. */
+  id: string;
+  /** Display name. */
+  label: string;
+  /** Model family (e.g. `gpt-4o`); a project's `defaultModel` may name it instead of the id. */
+  family?: string;
 }
 
 /** One earlier message handed to a provider on resume (S-19), oldest first. */
@@ -113,4 +129,6 @@ export interface AgentProvider {
    * (S-19 auto-titles; S-26 wrap-up summaries). Throws when it can't answer.
    */
   ask?(prompt: string, opts?: AskOptions): Promise<string>;
+  /** Optional (S-20): models to offer in the picker, default first. Empty or absent = no picker. */
+  listModels?(): Promise<ModelInfo[]>;
 }

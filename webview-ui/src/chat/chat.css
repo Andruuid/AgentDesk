@@ -23,10 +23,59 @@ body {
 
 .chat-header {
   display: flex;
-  gap: 8px;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 2px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--vscode-panel-border);
+  border-left: 4px solid transparent;
+}
+
+/* The stripe's color is the project's palette hex, set inline (S-20). */
+.chat-header.has-stripe {
+  padding-left: 10px;
+}
+
+.chat-header-row,
+.chat-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.chat-context {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.chat-project {
+  font-weight: 600;
+}
+
+.chat-item-key {
+  font-family: var(--vscode-editor-font-family);
+}
+
+.chat-phase {
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+}
+
+.chat-model {
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--vscode-dropdown-foreground);
+  background: var(--vscode-dropdown-background);
+  border: 1px solid var(--vscode-dropdown-border, transparent);
+  padding: 1px 4px;
+}
+
+.chat-header button.chat-make-default {
+  align-self: baseline;
+  font-size: 0.85em;
+  padding: 1px 8px;
 }
 
 .chat-title {
