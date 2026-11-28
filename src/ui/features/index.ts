@@ -29,6 +29,7 @@ import { projectsFeature } from './projects';
 import { sessionsFeature } from './sessions';
 import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
+import { todayFeature } from './today';
 import { vaultFolderFeature } from './vaultFolder';
 import { vaultGuardFeature } from './vaultGuard';
 import { vaultWatcherFeature } from './vaultWatcher';
@@ -113,6 +114,7 @@ const FEATURES: readonly Feature[] = [
   itemPanelFeature,
   contextFilesFeature,
   archiveFeature,
+  todayFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';
