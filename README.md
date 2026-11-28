@@ -149,6 +149,19 @@ done) is automatic and separate from the phase.
 
 AgentDesk never writes settings into a repository (no `.vscode/settings.json`).
 
+### Settings page
+
+**AgentDesk: Open Settings** (`agentdesk.openSettings`, or the gear in the
+AgentDesk tree's title bar) opens a settings page with real controls: the
+default provider with each provider's live status and billing (Copilot SDK
+signed in or falling back to VS Code LM; the `claude` CLI found, its version
+and login) and a Re-check button; per provider the model list with favourites
+(★, reorderable), the default model and a field for model ids the provider
+doesn't list; the reasoning effort slider; and the vault folder, worktree
+folder, notifications, auto-archive days, repo-local context and the phases
+(read-only, edited in `settings.json`). Every change is saved to your user
+settings; the page updates live when the settings change elsewhere.
+
 ## Commands
 
 All commands are in the Command Palette under **AgentDesk:**; most are also
@@ -192,6 +205,7 @@ in the tree's context menus.
 | `agentdesk.createRepoLocalContext` | Create Repo-Local Context Folder | Creates `.agentdesk-context/` in a repo and lists it in `.git/info/exclude`. Only shown when `agentdesk.allowRepoLocalContext` is on. |
 | `agentdesk.openInClaudeAgent` | Open in VS Code Claude Agent | Opens a work item in VS Code's built-in Claude agent. Only shown when that agent is available. |
 | `agentdesk.openExternalSession` | Show External Session | Internal: the click action of a Claude agent stub session in the tree. Hidden from the palette. |
+| `agentdesk.openSettings` | Open Settings | Opens the AgentDesk settings page (also the gear in the tree's title bar). |
 
 ## Keybindings
 

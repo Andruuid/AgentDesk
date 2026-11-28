@@ -33,6 +33,7 @@ import { projectsFeature } from './projects';
 import { repoContextFeature } from './repoContext';
 import { searchFeature } from './search';
 import { sessionsFeature } from './sessions';
+import { settingsFeature } from './settings';
 import { sessionStatusFeature } from './sessionStatus';
 import { statusBarFeature } from './statusBar';
 import { switcherFeature } from './switcher';
@@ -138,6 +139,7 @@ const FEATURES: readonly Feature[] = [
   searchFeature,
   treeFilterFeature,
   externalAgentFeature,
+  settingsFeature,
 ];
 
 export const TREE_VIEW_ID = 'agentdesk.tree';

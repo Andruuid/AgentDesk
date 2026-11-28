@@ -256,6 +256,12 @@
         "command": "agentdesk.openExternalSession",
         "title": "Show External Session",
         "category": "AgentDesk"
+      },
+      {
+        "command": "agentdesk.openSettings",
+        "title": "Open Settings",
+        "category": "AgentDesk",
+        "icon": "$(gear)"
       }
     ],
     "keybindings": [
@@ -320,6 +326,11 @@
           "command": "agentdesk.search",
           "when": "view == agentdesk.tree",
           "group": "navigation@4"
+        },
+        {
+          "command": "agentdesk.openSettings",
+          "when": "view == agentdesk.tree",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [
