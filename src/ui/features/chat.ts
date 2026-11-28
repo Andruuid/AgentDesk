@@ -19,6 +19,10 @@
 // fingerprint cache (VaultFingerprints) per window, shared by all panels.
 // S-25: every live panel gets the mentions module (chat/mentions.ts):
 // `@file` / `#context` suggestions and the attached files' content.
+// S-26: every live panel gets the Wrap Up module (chat/wrapUp.ts); New
+// Session also takes `{ itemId, fromHandoff }` (features/handoff.ts
+// "Continue"): the handoff is already in the system context (itemPlace),
+// the chat says so and the message box is pre-filled, nothing is sent.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -50,6 +54,7 @@ import { openTouchedFile, snapshotStoreFor } from '../diff/snapshotContentProvid
 import { SessionStatusModule } from '../chat/sessionStatus';
 import { VaultSafetyModule } from '../chat/vaultSafety';
 import { MentionsModule } from '../chat/mentions';
+import { WrapUpModule } from '../chat/wrapUp';
 import { findCwdFiles } from '../chat/fileSearch';
 import { runGit } from '../../core/git/gitExec';
 import { VaultFingerprints } from '../../core/safety/vaultFingerprints';
@@ -64,6 +69,15 @@ import type { Feature, FeatureContext } from './index';
 import { EDIT_PROJECT_COMMAND } from './projects';
 
 export const NEW_SESSION_COMMAND = 'agentdesk.newSession';
+
+/** S-26: New Session in an item by id; `fromHandoff` = seeded from its handoff.md (Continue). */
+export interface NewSessionRequest {
+  readonly itemId: string;
+  readonly fromHandoff?: boolean;
+}
+
+/** The pre-filled first message of a session continued from a handoff. */
+export const CONTINUE_DRAFT = 'Continue with the next steps from the handoff.';
 export { OPEN_SESSION_COMMAND };
 
 interface Services {
@@ -87,7 +101,9 @@ export const chatFeature: Feature = {
     };
     ctx.extension.subscriptions.push(
       s.editors,
-      vscode.commands.registerCommand(NEW_SESSION_COMMAND, (node?: AgentDeskNode) => newSession(s, node)),
+      vscode.commands.registerCommand(NEW_SESSION_COMMAND, (node?: AgentDeskNode | NewSessionRequest) =>
+        newSession(s, node),
+      ),
       vscode.commands.registerCommand(OPEN_SESSION_COMMAND, (arg?: SessionNode | string) => openSession(s, arg)),
       { dispose: () => [...s.controllers].forEach((c) => c.dispose()) },
     );
@@ -136,11 +152,17 @@ async function listModels(ctx: FeatureContext, provider: AgentProvider): Promise
  * From an item node: in that item. From the Inbox node: in the Inbox. From
  * the palette: in the active work item (S-09), else the Inbox.
  */
-async function newSession(s: Services, node?: AgentDeskNode): Promise<ChatController | undefined> {
+async function newSession(s: Services, node?: AgentDeskNode | NewSessionRequest): Promise<ChatController | undefined> {
   const { ctx } = s;
   await ctx.catalog.ready();
-  const item =
-    node instanceof ItemNode
+  const request = node && 'itemId' in node && typeof node.itemId === 'string' ? node : undefined;
+  if (request && !ctx.catalog.item(request.itemId)) {
+    void vscode.window.showWarningMessage(`AgentDesk: the work item ${request.itemId} is no longer in the vault.`);
+    return undefined;
+  }
+  const item = request
+    ? ctx.catalog.item(request.itemId)
+    : node instanceof ItemNode
       ? (ctx.catalog.item(node.entry.id) ?? node.entry)
       : node instanceof InboxNode
         ? undefined
@@ -177,6 +199,13 @@ async function newSession(s: Services, node?: AgentDeskNode): Promise<ChatContro
       cwd: place.cwd,
     });
     for (const n of [notice, choice.notice, ...place.notices]) if (n) controller.notice('info', n);
+    if (request?.fromHandoff && item) {
+      controller.notice(
+        'info',
+        `Continuing "${item.title}" from its handoff (handoff.md): the agent has it in this session's context. Send the message below or write your own.`,
+      );
+      controller.post({ type: 'draft', text: CONTINUE_DRAFT });
+    }
     return controller;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -315,6 +344,20 @@ function openPanel(
       provider,
     );
     controller.register(persistence);
+    const wrapUp = new WrapUpModule({
+      doc,
+      provider,
+      persistence,
+      item: () => {
+        const item = doc.meta.workItem ? ctx.catalog.item(doc.meta.workItem) : undefined;
+        return item && { dir: item.dir, title: item.title };
+      },
+      writeLock: ctx.writeLock,
+      view: controller,
+      progress: withCancellableProgress,
+      log: ctx.log,
+    });
+    controller.register(wrapUp);
     const status = new SessionStatusModule(doc, ctx.statusBus, persistence, controller);
     controller.register(status);
     controller.register(new PermissionsModule(session, controller));
@@ -351,6 +394,7 @@ function openPanel(
       active: () => panel.active,
       focused: () => panel.focused,
       markDone: () => status.markDone(),
+      wrapUp: () => wrapUp.run(),
       rename: (title) => persistence.rename(title),
       moveTo: (dir, workItem) => persistence.moveTo(dir, workItem),
     });
@@ -396,6 +440,20 @@ function openPanel(
   }
   controller.onDidDispose(() => s.controllers.delete(controller));
   return controller;
+}
+
+/** A cancellable progress notification; cancelling aborts the signal (S-26 Wrap Up). */
+function withCancellableProgress<T>(title: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return Promise.resolve(
+    vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title, cancellable: true },
+      (_p, token) => {
+        const ctl = new AbortController();
+        token.onCancellationRequested(() => ctl.abort());
+        return run(ctl.signal);
+      },
+    ),
+  );
 }
 
 function modelChoice(

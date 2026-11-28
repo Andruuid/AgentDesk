@@ -12,23 +12,30 @@
 //
 // S-13 adds pins: `buildItemView` flags context files that are pinned and
 // lists `pinned[]` with the missing ones the caller found (`missingPins`).
-// S-26 extends this (handoff sections, files touched across sessions).
+// S-26: the handoff is shown without its front-matter, and
+// `filesTouchedAcrossSessions` joins every session's `filesTouched`
+// (catalog front-matter, no disk read): one row per file, deduplicated by
+// the comparable path (case-insensitive on Windows), with the sessions that
+// touched it newest first. Relative entries resolve against the item's
+// worktree, else the project's first repo (where item sessions run).
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import type { ItemContextFile, ItemSession, ItemView } from '../../shared/protocol/item';
+import type { ItemContextFile, ItemSession, ItemTouchedFile, ItemView } from '../../shared/protocol/item';
 import { contextPin, pinKey, pinLabel } from '../context/pins';
 import { paletteHex, type ColorTheme } from '../model/projectColors';
+import { TouchedFiles } from '../session/filesTouched';
 import type { LiveStatus } from '../session/liveStatus';
 import { isAtomicTempFile } from '../vault/atomicWrite';
 import { splitFrontMatter } from '../vault/frontMatter';
 import { CONTEXT_DIR, type ItemEntry } from '../vault/itemRepo';
 import { labelColor } from '../vault/labelRepo';
-import type { SessionEntry } from '../vault/sessionRepo';
+import { pathKey, type SessionEntry } from '../vault/sessionRepo';
 import type { Label } from '../vault/vaultConfig';
-import type { ProjectEntry } from '../vault/vaultReader';
+import { resolveVaultPath, type ProjectEntry } from '../vault/vaultReader';
+import { HANDOFF_FILE } from '../workflow/handoff';
 
-export const HANDOFF_FILE = 'handoff.md';
+export { HANDOFF_FILE };
 
 export interface ItemFiles {
   /** Body of `item.md` after the front-matter, as written (CRLF kept). */
@@ -138,8 +145,46 @@ export function buildItemView(input: ItemViewInput): ItemView {
     contextFiles: files.contextFiles.map((f) => ({ ...f, pinned: pinKeys.has(pinKey(contextPin(f.name))) })),
     pins: pinned.map((pin) => ({ pin, label: pinLabel(pin), missing: input.missingPins?.has(pin) ?? false })),
     sessions,
-    ...optional('handoff', files.handoff),
+    ...optional('handoff', files.handoff === undefined ? undefined : splitFrontMatter(files.handoff).body),
+    filesTouched: filesTouchedAcrossSessions(input.sessions, itemBaseDir(item, project)),
   };
+}
+
+/** Where relative `filesTouched` entries of the item's sessions resolve: worktree, else first repo. */
+export function itemBaseDir(item: ItemEntry, project: ProjectEntry | undefined): string | undefined {
+  const wt = item.item?.worktree?.trim();
+  if (wt) return resolveVaultPath(wt);
+  const repo = project?.project?.repos.find((r) => r.trim());
+  return repo ? resolveVaultPath(repo) : undefined;
+}
+
+/**
+ * Files touched by any of `sessions` (newest first, as the catalog lists
+ * them; archived ones are skipped), one row per file with the sessions
+ * that touched it, sorted by label.
+ */
+export function filesTouchedAcrossSessions(
+  sessions: readonly SessionEntry[],
+  baseDir: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): ItemTouchedFile[] {
+  const rows = new Map<string, ItemTouchedFile>();
+  for (const s of sessions) {
+    if (s.archived) continue;
+    for (const f of new TouchedFiles(s.filesTouched, baseDir, platform).list()) {
+      const key = f.path ? pathKey(f.path, platform) : `rel:${pathKey(f.stored, platform)}`;
+      const row = rows.get(key);
+      const by = { file: s.file, title: s.title };
+      if (row) {
+        if (!row.sessions.some((x) => x.file === s.file)) row.sessions.push(by);
+      } else {
+        rows.set(key, { label: f.label, ...optional('path', f.path), sessions: [by] });
+      }
+    }
+  }
+  return [...rows.values()].sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }),
+  );
 }
 
 /**

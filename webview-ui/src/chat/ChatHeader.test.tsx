@@ -102,6 +102,29 @@ describe('ChatHeader (S-20 AC4)', () => {
   });
 });
 
+describe('Wrap Up button (S-26)', () => {
+  const wrapButton = () => container.querySelector<HTMLButtonElement>('.chat-wrap-up');
+
+  it('shows when the provider can summarize, disables while running, never when read-only', () => {
+    const onWrapUp = vi.fn();
+    render({ wrapUp: { available: true, running: false }, onWrapUp });
+    act(() => wrapButton()!.click());
+    expect(onWrapUp).toHaveBeenCalledTimes(1);
+    render({ wrapUp: { available: true, running: true }, onWrapUp });
+    expect(wrapButton()!.disabled).toBe(true);
+    expect(wrapButton()!.textContent).toBe('Wrapping up…');
+    render({ wrapUp: { available: false, running: false } });
+    expect(wrapButton()).toBeNull();
+    render({ wrapUp: { available: true, running: false }, readOnly: true });
+    expect(wrapButton()).toBeNull();
+  });
+
+  it('the reducer stores the host state', () => {
+    const s = chatReducer(initialChatState, { type: 'wrapUp', available: true, running: true });
+    expect(s.wrapUp).toEqual({ available: true, running: true });
+  });
+});
+
 describe('chatReducer header and models (S-20)', () => {
   it('stores header and models; a pick shows at once', () => {
     let s = chatReducer(initialChatState, { type: 'header', header: { phase: 'Review' } });

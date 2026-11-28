@@ -86,6 +86,36 @@ describe('ItemApp', () => {
     expect([...container.querySelectorAll('.md h2')].map((h) => h.textContent)).toContain('Next steps');
   });
 
+  it('Continue posts continue; a file touched by 2 sessions is listed once and opens (S-26 AC4, AC5)', () => {
+    send({
+      type: 'view',
+      view: {
+        ...view,
+        filesTouched: [
+          {
+            label: 'src\\checkout.ts',
+            path: 'C:\\repo\\src\\checkout.ts',
+            sessions: [
+              { file: 'C:\\v\\s\\b.md', title: 'Rounding' },
+              { file: 'C:\\v\\s\\a.md', title: 'Discount API' },
+            ],
+          },
+          { label: 'lost.ts', sessions: [{ file: 'C:\\v\\s\\a.md', title: 'Discount API' }] },
+        ],
+      },
+    });
+    const text = container.textContent ?? '';
+    expect(text.split('src\\checkout.ts')).toHaveLength(2);
+    expect(text).toContain('2 sessions: Rounding, Discount API');
+    act(() => button('src\\checkout.ts').click());
+    act(() => button('Continue').click());
+    expect(button('lost.ts')).toBeUndefined(); // no path: not openable
+    expect(posted.slice(1)).toEqual([
+      { type: 'openTouchedFile', path: 'C:\\repo\\src\\checkout.ts' },
+      { type: 'continue' },
+    ]);
+  });
+
   it('opens a session row, edits notes and maps the code toolbar to the item protocol', () => {
     send({ type: 'view', view });
     act(() => button('Discount API').click());

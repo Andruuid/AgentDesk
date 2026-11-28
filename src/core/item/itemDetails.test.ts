@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { itemViewSchema } from '../../shared/protocol/item';
 import type { ItemEntry } from '../vault/itemRepo';
 import type { SessionEntry } from '../vault/sessionRepo';
-import { affectsItemFiles, buildItemView, readItemFiles, type ItemFiles } from './itemDetails';
+import {
+  affectsItemFiles,
+  buildItemView,
+  filesTouchedAcrossSessions,
+  readItemFiles,
+  type ItemFiles,
+} from './itemDetails';
 
 let tmp: string;
 let dir: string;
@@ -181,5 +187,57 @@ describe('affectsItemFiles', () => {
   ])('%s → %s', (p, expected) => {
     if (process.platform !== 'win32') return; // Windows paths
     expect(affectsItemFiles(d, p, 'win32')).toBe(expected);
+  });
+});
+
+describe('files touched across sessions (S-26)', () => {
+  it('lists a file two sessions touched once, with both sessions, newest first (AC5)', () => {
+    const rows = filesTouchedAcrossSessions(
+      [
+        session({ id: 'new', title: 'Newest', file: 'C:\\v\\s\\b.md', filesTouched: ['src/checkout.ts', 'README.md'] }),
+        session({ id: 'arch', title: 'Archived', file: 'C:\\v\\s\\x.md', archived: true, filesTouched: ['old.ts'] }),
+        session({
+          id: 'old',
+          title: 'Older',
+          file: 'C:\\v\\s\\a.md',
+          filesTouched: ['C:\\Repo\\SRC\\Checkout.ts', 'C:\\elsewhere\\notes.txt'],
+        }),
+      ],
+      'C:\\repo',
+      'win32',
+    );
+    expect(rows.map((r) => r.label)).toEqual(['C:\\elsewhere\\notes.txt', 'README.md', 'src\\checkout.ts']);
+    const checkout = rows[2]!;
+    expect(checkout.path?.toLowerCase()).toBe('c:\\repo\\src\\checkout.ts');
+    expect(checkout.sessions).toEqual([
+      { file: 'C:\\v\\s\\b.md', title: 'Newest' },
+      { file: 'C:\\v\\s\\a.md', title: 'Older' },
+    ]);
+    expect(rows.some((r) => r.label === 'old.ts')).toBe(false);
+  });
+
+  it('keeps relative entries without a repo (not openable) and skips junk entries', () => {
+    const rows = filesTouchedAcrossSessions(
+      [session({ filesTouched: ['src/a.ts', '', 'SRC/A.ts'] as string[] })],
+      undefined,
+      'win32',
+    );
+    expect(rows).toEqual([
+      { label: 'src\\a.ts', sessions: [{ file: path.join(dir, 'sessions', 's.md'), title: 'Session' }] },
+    ]);
+  });
+
+  it('the view strips the handoff front-matter and carries the files touched', () => {
+    const view = buildItemView({
+      item: entry({ worktree: path.join(tmp, 'wt') }),
+      project: undefined,
+      labels: [],
+      sessions: [session({ filesTouched: ['src/checkout.ts'] })],
+      files: { ...noFiles, handoff: '---\nsession: s1\n---\n\n# Handoff\n\n## Done\n- a\n' },
+      theme: 'dark',
+    });
+    expect(view.handoff).toBe('\n# Handoff\n\n## Done\n- a\n');
+    expect(view.filesTouched).toEqual([expect.objectContaining({ path: path.join(tmp, 'wt', 'src', 'checkout.ts') })]);
+    expect(itemViewSchema.safeParse(view).success).toBe(true);
   });
 });

@@ -96,7 +96,8 @@ describe('ModelChoiceModule', () => {
     const write = vi.fn(async () => undefined);
     const { module, posts, notices } = setup(write);
     module.onWebviewMessage({ type: 'setDefaultModel', model: 'copilot-claude-sonnet' });
-    await vi.waitFor(() => expect(notices.length).toBe(1));
+    // No polling deadline: wait for the write's notice itself.
+    while (notices.length < 1) await new Promise((r) => setImmediate(r));
     expect(write).toHaveBeenCalledWith('copilot-claude-sonnet');
     expect(posts.at(-1)).toMatchObject({ projectDefault: 'copilot-claude-sonnet' });
 

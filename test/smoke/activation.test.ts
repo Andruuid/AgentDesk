@@ -47,6 +47,8 @@ describe('AgentDesk activation', () => {
       'agentdesk.runAutoArchive',
       'agentdesk.createRepoLocalContext',
       'agentdesk.quickSwitch',
+      'agentdesk.wrapUp',
+      'agentdesk.continueItem',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

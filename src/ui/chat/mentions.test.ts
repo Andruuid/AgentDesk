@@ -35,6 +35,9 @@ function setup(over: Partial<MentionsDeps> = {}) {
   const posts: HostToWebview[] = [];
   const notices: { level: string; text: string }[] = [];
   let listed = 0;
+  // Resolves on the first post, so tests wait for it instead of a fixed delay.
+  let posted!: () => void;
+  const firstPost = new Promise<void>((r) => (posted = r));
   const m = new MentionsModule({
     cwd: repo,
     itemDir: () => item,
@@ -42,12 +45,18 @@ function setup(over: Partial<MentionsDeps> = {}) {
       listed++;
       return ['README.md', 'src/checkout.ts', 'src/cart.ts', 'docs/checkout.md', 'assets/logo.png'];
     },
-    view: { post: (msg) => posts.push(msg), notice: (level, text) => notices.push({ level, text }) },
+    view: {
+      post: (msg) => {
+        posts.push(msg);
+        posted();
+      },
+      notice: (level, text) => notices.push({ level, text }),
+    },
     log: { warn: () => undefined },
     debounceMs: 5,
     ...over,
   });
-  return { m, posts, notices, listed: () => listed };
+  return { m, posts, notices, firstPost, listed: () => listed };
 }
 
 describe('MentionsModule suggestions', () => {
@@ -83,11 +92,12 @@ describe('MentionsModule suggestions', () => {
   });
 
   it('debounces: only the newest query is answered', async () => {
-    const { m, posts } = setup();
+    const { m, posts, firstPost } = setup();
+    // Sent synchronously: each one cancels the timer of the one before, so only #3 can ever answer.
     m.onWebviewMessage({ type: 'mentionQuery', kind: 'file', text: 'c', requestId: 1 });
     m.onWebviewMessage({ type: 'mentionQuery', kind: 'file', text: 'ch', requestId: 2 });
     m.onWebviewMessage({ type: 'mentionQuery', kind: 'file', text: 'chec', requestId: 3 });
-    await new Promise((r) => setTimeout(r, 50));
+    await firstPost;
     expect(posts.map((p) => (p as { requestId: number }).requestId)).toEqual([3]);
     m.dispose();
   });

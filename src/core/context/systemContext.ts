@@ -39,6 +39,8 @@ export interface ContextBudgets {
   readonly contextFiles: number;
   /** All pinned files together (S-13); later pins are cut first. */
   readonly pinned: number;
+  /** `handoff.md` of the item (S-26). */
+  readonly handoff: number;
   /** Cap on the whole rendered context. */
   readonly total: number;
 }
@@ -48,6 +50,7 @@ export const DEFAULT_BUDGETS: ContextBudgets = {
   notes: 8_000,
   contextFiles: 2_000,
   pinned: 16_000,
+  handoff: 6_000,
   total: 32_000,
 };
 
@@ -165,6 +168,26 @@ function longestRun(text: string, ch: string): number {
     if (run > best) best = run;
   }
   return best;
+}
+
+/**
+ * S-26: the item's `handoff.md` (body without front-matter, see
+ * core/workflow/handoff.ts) as a section; undefined when it is empty. It
+ * comes right after the item's own sections, before pins, so the total
+ * budget cuts pins first.
+ */
+export function handoffSection(
+  body: string,
+  from: { sessionTitle?: string; created?: string } = {},
+  budget: number = DEFAULT_BUDGETS.handoff,
+): ContextSection | undefined {
+  const text = normalize(body).trim();
+  if (!text) return undefined;
+  const when = from.created ? ` on ${from.created.slice(0, 10)}` : '';
+  const intro = from.sessionTitle
+    ? `Where the last session ("${from.sessionTitle}"${when}) left off:\n\n`
+    : 'Where the last session left off:\n\n';
+  return { id: 'handoff', heading: 'Handoff from the last session', body: intro + text, budget };
 }
 
 /** Renders sections as markdown; each is cut to its budget, the result to `total`. */

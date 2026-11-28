@@ -39,6 +39,10 @@ export class SessionPersistence implements ChatModule {
   private titled: boolean;
   private warnedNotSaved = false;
   private readonly titleAbort = new AbortController();
+  /** Turn-end saves, one after the other, so callers and tests can wait for them. */
+  private pendingTurnEnd: Promise<void> = Promise.resolve();
+  /** The model-title request after the first exchange (never blocks later saves). */
+  private pendingTitle: Promise<void> = Promise.resolve();
 
   constructor(
     readonly doc: SessionDocument,
@@ -60,7 +64,16 @@ export class SessionPersistence implements ChatModule {
   }
 
   onEvent(e: AgentEvent): void {
-    if (this.recorder.apply(e) === 'turnEnd') void this.turnEnded();
+    if (this.recorder.apply(e) === 'turnEnd') {
+      const prev = this.pendingTurnEnd;
+      this.pendingTurnEnd = prev.then(() => this.turnEnded()).catch(() => undefined);
+    }
+  }
+
+  /** Resolves once every turn-end save started so far, and the title request, have finished. */
+  async whenSaved(): Promise<void> {
+    await this.pendingTurnEnd;
+    await this.pendingTitle;
   }
 
   dispose(): void {
@@ -93,6 +106,27 @@ export class SessionPersistence implements ChatModule {
     }
   }
 
+  /**
+   * S-26 "Wrap Up": persists `summary`; rethrows when nothing was written
+   * (the old summary is kept then). Returns the session file.
+   */
+  async setSummary(summary: string): Promise<string | undefined> {
+    await this.pendingTurnEnd;
+    const meta = this.doc.meta;
+    const previous = { summary: meta.summary, updated: meta.updated };
+    meta.summary = summary;
+    meta.updated = new Date().toISOString();
+    try {
+      await this.save(true);
+    } catch (err) {
+      if (previous.summary === undefined) delete meta.summary;
+      else meta.summary = previous.summary;
+      meta.updated = previous.updated;
+      throw err;
+    }
+    return this.writer.file;
+  }
+
   async moveTo(dir: string, workItem: string | undefined): Promise<void> {
     const meta = this.doc.meta;
     if (workItem) meta.workItem = workItem;
@@ -110,7 +144,7 @@ export class SessionPersistence implements ChatModule {
       this.view.setTitle(this.doc.meta.title);
     }
     const ok = await this.save(false);
-    if (ok && exchange) await this.askTitle(exchange.user, exchange.assistant);
+    if (ok && exchange) this.pendingTitle = this.askTitle(exchange.user, exchange.assistant);
   }
 
   /** Asks the provider for a better title once; keeps the derived one on any failure. */

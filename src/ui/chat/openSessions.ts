@@ -3,6 +3,8 @@
 // Item on an open session go through its panel's writer (and the panel keeps
 // saving to the new path). S-21 adds focus (notifications) and Mark as Done.
 
+import type { WrapUpResult } from './wrapUp';
+
 export interface OpenSession {
   readonly sessionId: string;
   /** Current file; undefined until the first turn was saved. */
@@ -17,6 +19,8 @@ export interface OpenSession {
   focused(): boolean;
   /** S-21 "Mark as Done"; absent for a read-only panel (edited on disk instead). */
   markDone?(): Promise<void>;
+  /** S-26 "Wrap Up" (chat/wrapUp.ts); absent for a read-only panel. Never throws. */
+  wrapUp?(): Promise<WrapUpResult>;
 }
 
 export class OpenSessions {

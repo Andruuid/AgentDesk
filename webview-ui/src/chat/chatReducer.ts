@@ -92,6 +92,8 @@ export interface ChatState {
   filesTouched: TouchedFileView[];
   /** S-25: suggestions for the mention popup. */
   mentionResults?: MentionResults;
+  /** S-26 Wrap Up button; undefined until the host sent it (no button). */
+  wrapUp?: { available: boolean; running: boolean };
 }
 
 export interface ModelsState {
@@ -126,7 +128,8 @@ export type ChatAction =
   | { type: 'modelPicked'; model: string }
   | { type: 'filesTouched'; files: TouchedFileView[] }
   | { type: 'vaultCopy'; notice: VaultCopyView }
-  | ({ type: 'mentionResults' } & MentionResults);
+  | ({ type: 'mentionResults' } & MentionResults)
+  | { type: 'wrapUp'; available: boolean; running: boolean };
 
 export const initialChatState: ChatState = {
   messages: [],
@@ -190,6 +193,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.models ? { ...state, models: { ...state.models, current: action.model } } : state;
     case 'filesTouched':
       return { ...state, filesTouched: action.files };
+    case 'wrapUp':
+      return { ...state, wrapUp: { available: action.available, running: action.running } };
     case 'mentionResults': {
       const { type: _type, ...results } = action;
       return { ...state, mentionResults: results };

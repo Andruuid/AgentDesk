@@ -84,6 +84,8 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
     id: z.string().min(1).max(MAX_ID),
     action: z.enum(['delete', 'keep']),
   }),
+  /** "Wrap Up" in the header (S-26): summary into the session and the item's handoff.md. */
+  z.strictObject({ type: z.literal('wrapUp') }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
@@ -280,6 +282,13 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   }),
   /** Files touched by the session so far, first-touched order (S-23); re-sent whole on every change. */
   z.strictObject({ type: z.literal('filesTouched'), files: z.array(touchedFileSchema).max(5000) }),
+  /**
+   * S-26 "Wrap Up" button: `available` false when the provider can't
+   * summarize (no `ask`); `running` while a wrap-up is in flight.
+   */
+  z.strictObject({ type: z.literal('wrapUp'), available: z.boolean(), running: z.boolean() }),
+  /** S-26: text put into the empty message box (Continue from a handoff); never sent by itself. */
+  z.strictObject({ type: z.literal('draft'), text: z.string().max(MAX_PROMPT) }),
   /** A vault-copy notice (S-24), added or updated by `id`. */
   z.strictObject({ type: z.literal('vaultCopy'), notice: vaultCopySchema }),
   /**

@@ -2,8 +2,8 @@
 // panel renders one component per section, so later slices append
 // sections or actions without reshaping the rest: S-13 context-file
 // actions and pins (ContextSection, PinsSection: done), S-14 drop zone
-// (ContextDropZone around the panel: done), S-26 handoff /
-// Continue / files touched (HandoffSection, a new section).
+// (ContextDropZone around the panel: done), S-26 handoff with "Continue"
+// (HandoffSection) and files touched across sessions (FilesTouchedSection).
 //
 // Notes and handoff render with the chat's markdown renderer (markdown-it,
 // html: false). Its code-block toolbar posts chat messages through
@@ -15,6 +15,7 @@ import {
   type ItemContextFile,
   type ItemPin,
   type ItemSession,
+  type ItemTouchedFile,
   type ItemView,
   type ItemWebviewToHost,
   parseItemHostMessage,
@@ -76,7 +77,15 @@ export function ItemApp({ post }: ItemAppProps) {
           />
           <PinsSection pins={view.pins} onUnpin={(pin) => post({ type: 'unpin', pin })} />
           <SessionsSection sessions={view.sessions} onOpen={(file) => post({ type: 'openSession', file })} />
-          <HandoffSection handoff={view.handoff} />
+          <FilesTouchedSection
+            files={view.filesTouched ?? []}
+            onOpen={(path) => post({ type: 'openTouchedFile', path })}
+          />
+          <HandoffSection
+            handoff={view.handoff}
+            hasSessions={view.sessions.length > 0}
+            onContinue={() => post({ type: 'continue' })}
+          />
         </div>
       </ContextDropZone>
     </PostContext.Provider>
@@ -264,10 +273,87 @@ function SessionsSection({ sessions, onOpen }: { sessions: readonly ItemSession[
   );
 }
 
-function HandoffSection({ handoff }: { handoff?: string }) {
+/** S-26: one row per file touched by any session; a click opens the newest session's diff. */
+export function FilesTouchedSection({
+  files,
+  onOpen,
+}: {
+  files: readonly ItemTouchedFile[];
+  onOpen(path: string): void;
+}) {
   return (
-    <Section title="Handoff">
-      {handoff?.trim() ? <Markdown text={handoff} /> : <p className="item-none">No handoff yet</p>}
+    <Section title="Files Touched">
+      {files.length ? (
+        <ul className="item-list">
+          {files.map((f) => {
+            const by = f.sessions.map((s) => s.title).join(', ');
+            const side = f.sessions.length === 1 ? by : `${f.sessions.length} sessions: ${by}`;
+            return (
+              <li key={f.path ?? f.label}>
+                {f.path ? (
+                  <button
+                    type="button"
+                    className="item-row session-row"
+                    onClick={() => onOpen(f.path!)}
+                    title={`${f.path}\nOpens the diff of "${f.sessions[0]!.title}"`}
+                  >
+                    <span className="row-main mono">{f.label}</span>
+                    <span className="row-side">{side}</span>
+                  </button>
+                ) : (
+                  <div
+                    className="item-row"
+                    title="The folder of these sessions is not known; the file cannot be opened."
+                  >
+                    <span className="row-main mono">{f.label}</span>
+                    <span className="row-side">{side}</span>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="item-none">No files touched yet.</p>
+      )}
+    </Section>
+  );
+}
+
+export function HandoffSection({
+  handoff,
+  hasSessions,
+  onContinue,
+}: {
+  handoff?: string;
+  hasSessions: boolean;
+  onContinue(): void;
+}) {
+  const has = !!handoff?.trim();
+  return (
+    <Section
+      title="Handoff"
+      actions={
+        <button
+          type="button"
+          onClick={onContinue}
+          title={
+            has
+              ? 'Start a new session with this handoff as context'
+              : hasSessions
+                ? 'Resume the last session'
+                : 'Start a new session'
+          }
+        >
+          Continue
+        </button>
+      }
+    >
+      {has ? (
+        <Markdown text={handoff!} />
+      ) : (
+        <p className="item-none">No handoff yet. Use Wrap Up in a session to write one.</p>
+      )}
     </Section>
   );
 }
