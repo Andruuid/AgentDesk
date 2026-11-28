@@ -37,7 +37,7 @@ const GROUPS: Record<TodayGroupKind, { label: string; icon: string; tooltip: str
   stale: {
     label: 'Stale',
     icon: 'watch',
-    tooltip: 'Work items in Implementation or Review with no activity for 7 days or more',
+    tooltip: 'Work items in Implementing or Validating with no activity for 7 days or more',
   },
 };
 

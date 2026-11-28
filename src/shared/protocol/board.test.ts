@@ -23,7 +23,6 @@ describe('board protocol guards', () => {
       title: 'A',
       labels: [],
       sessionCount: 0,
-      providers: [],
     };
     const column = { id: 'new', name: 'New', unknown: false, done: false, cards: [card] };
     expect(parseBoardHostMessage({ type: 'model', model: { columns: [column] } }).ok).toBe(true);
@@ -39,10 +38,13 @@ describe('board protocol guards', () => {
   });
 
   it('validates the filter both ways', () => {
-    const filter = { project: 'shop', label: 'backend', provider: 'claude-code', text: 'x', showDone: true };
+    const filter = { project: 'shop', label: 'backend', text: 'x', showDone: true };
     expect(parseBoardWebviewMessage({ type: 'filter', filter }).ok).toBe(true);
     expect(parseBoardHostMessage({ type: 'filter', filter: { text: '', showDone: false } }).ok).toBe(true);
     expect(parseBoardWebviewMessage({ type: 'filter', filter: { ...filter, project: '' } }).ok).toBe(false);
     expect(parseBoardWebviewMessage({ type: 'filter', filter: { text: 'x' } }).ok).toBe(false);
+    expect(parseBoardWebviewMessage({ type: 'filter', filter: { ...filter, provider: 'copilot' } }).ok).toBe(false);
+    expect(parseBoardWebviewMessage({ type: 'openChat', itemId: 'shop/1' }).ok).toBe(true);
+    expect(parseBoardWebviewMessage({ type: 'newSession', itemId: 'shop/1' }).ok).toBe(true);
   });
 });

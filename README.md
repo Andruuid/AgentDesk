@@ -145,22 +145,25 @@ the Copilot plan", plan slices S-39–S-41) is **parked** until after v1.
 | **Session** | One chat: title, provider, model, billing, transcript, files touched, summary. A session without a work item lives in the **Inbox** and can be moved later. |
 | **Label** | A free tag with a color. |
 
-Phases (setting `agentdesk.phases`) default to New → Analysis → Implementation
-→ Review → Bugfix → Done. Session status (idle, running, needs input, error,
-done) is automatic and separate from the phase.
+Phases (setting `agentdesk.phases`) default to Planning → Implementing →
+Validating → Complete. Items that still carry an earlier default name keep
+their column: New and Analysis show in Planning, Implementation and Bugfix in
+Implementing, Review in Validating, Done in Complete; nothing is rewritten.
+Session status (idle, running, needs input, error, done) is automatic and
+separate from the phase.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | `agentdesk.vaultPath` | `""` | Vault root folder; must be outside every git repository. Empty means `C:\AgentDeskVault` (Windows) or `~/AgentDeskVault`. Machine scope. |
-| `agentdesk.phases` | `[]` | Phases in board order: names (`"Review"`) or `{ "name": "Review", "color": "orange", "icon": "eye" }`. Empty, or any invalid entry, means the defaults. |
+| `agentdesk.phases` | `[]` | Phases in board order: names (`"Validating"`) or `{ "name": "Validating", "color": "orange", "icon": "eye" }`. Empty, or any invalid entry, means the defaults. |
 | `agentdesk.defaultProvider` | `copilot` | Provider for new sessions: `copilot` (Copilot SDK, else `vscode.lm`) or `claude-code` (Anthropic billing). |
 | `agentdesk.defaultModels` | `{}` | Default model per provider for new sessions, e.g. `{ "claude-code": "opus" }`. A project's `defaultModel` wins. |
 | `agentdesk.favoriteModels` | `[]` | Favourite models (`<provider>:<model>`), listed first in the chat's model picker. |
 | `agentdesk.defaultReasoningEffort` | `default` | Reasoning effort for new sessions: `default` (model decides), `low`, `medium`, `high`, `xhigh`, `max`. |
 | `agentdesk.notifications` | `true` | Notify with "Open" when a session in a hidden or unfocused panel finishes, fails or needs input. A project turns them off with `notify: false`. |
-| `agentdesk.autoArchiveDays` | `14` | Work items in Done for longer than this are archived once a day (with Undo). `0` turns auto-archive off. |
+| `agentdesk.autoArchiveDays` | `14` | Work items in Complete for longer than this are archived once a day (with Undo). `0` turns auto-archive off. |
 | `agentdesk.allowRepoLocalContext` | `false` | Offers **Create Repo-Local Context Folder** (see [Safety](#safety)). |
 | `agentdesk.worktreeRoot` | `""` | Folder for worktrees created from ticket text, as `<root>/<project>/<item>`; must be outside the vault. Empty means `C:\AgentDeskWorktrees` (Windows) or `~/AgentDeskWorktrees`. Machine scope. |
 
@@ -378,7 +381,7 @@ all on the same vault:
 ## Workflow
 
 - **Today:** running and needs-input sessions, work items active in the last
-  3 days, and stale items (Implementation or Review, no activity for 7 days).
+  3 days, and stale items (Implementing or Validating, no activity for 7 days).
 - **Ticket text:** copy a ticket, run **New Work Item from Ticket Text**: the
   key (`SHOP-482`) is detected, the text saved as `context/ticket.md`, and a
   branch `feature/SHOP-482-<slug>` and a worktree under
@@ -388,8 +391,13 @@ all on the same vault:
   to create one.
 - **Handoff:** **Wrap Up** writes `handoff.md`; **Continue** starts a new
   session with it as context.
-- **Phase hint:** a board card in Implementation whose sessions touched files
-  suggests "Move to Review?". Nothing moves on its own.
+- **Phase hint:** a board card in Implementing whose sessions touched files
+  suggests "Move to Validating?". Nothing moves on its own.
+- **Board cards:** a click (or Enter) opens the item's most recent chat, or
+  starts a new session when it has none; Space picks a card up to move it.
+  Right-click or the "⋯" button: Open chat, New session, Item details…, Move
+  to a phase. The zoom slider (50–100 %, also Ctrl/Cmd + mouse wheel over the
+  board) narrows the columns; it is remembered for the board.
 
 ## Development
 

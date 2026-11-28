@@ -3,9 +3,11 @@
 // Separate from chat.ts. Both sides validate what they receive. No vscode import.
 //
 // The host pushes a whole BoardModel on every relevant catalog change (built
-// from front-matter only). S-11 adds branch, session count, providers, the
-// live dot and the review hint to cards, and the persisted filter (the
-// webview filters locally with src/shared/boardFilter.ts). S-12 handles `open`.
+// from front-matter only). S-11 adds branch, session count, the live dot and
+// the review hint to cards, and the persisted filter (the webview filters
+// locally with src/shared/boardFilter.ts). S-12 handles `open` (item details).
+// A card click posts `openChat`: the host reveals or opens the item's most
+// recent session, else starts one; the card menu also has `newSession`.
 
 import { z } from 'zod';
 import { boardFilterSchema } from '../boardFilter';
@@ -32,8 +34,6 @@ export const boardCardSchema = z.strictObject({
   branch: z.string().optional(),
   /** Non-archived sessions of the item. */
   sessionCount: z.number().int().nonnegative(),
-  /** Distinct `provider` values of those sessions (provider filter). */
-  providers: z.array(z.string()),
   /** Live dot: `needs-input` wins over `running`; absent when all sessions are idle. */
   live: z.enum(['running', 'needs-input']).optional(),
   /** "Move to <phaseName>?" hint (phaseHint.ts); clicking it sends `move` to `columnId`. */
@@ -53,7 +53,7 @@ export const boardColumnSchema = z.strictObject({
    * configured phase (or is missing). Cards can be dragged out of it, not into it.
    */
   unknown: z.boolean(),
-  /** True for the Done phase column; its cards hide unless the filter's "show Done" is on. */
+  /** True for the finished (Complete) phase column; its cards hide unless the filter's `showDone` is on. */
   done: z.boolean(),
   cards: z.array(boardCardSchema),
 });
@@ -68,8 +68,12 @@ export const boardWebviewToHostSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   /** A card dropped on another column: write its phase. Answered by `moveResult`. */
   z.strictObject({ type: z.literal('move'), requestId: z.number().int(), itemId: id, columnId: id }),
-  /** Card click (hook for S-12's detail panel). */
+  /** "Item details…" in the card menu (S-12's detail panel; also a click on an archived card). */
   z.strictObject({ type: z.literal('open'), itemId: id }),
+  /** Card click / Enter: reveal or open the item's most recent session, else start a new one. */
+  z.strictObject({ type: z.literal('openChat'), itemId: id }),
+  /** "New session" in the card menu: `agentdesk.newSession` for the item. */
+  z.strictObject({ type: z.literal('newSession'), itemId: id }),
   /** The filter bar changed: the host persists it (workspaceState) for the next open. */
   z.strictObject({ type: z.literal('filter'), filter: boardFilterSchema }),
   /**

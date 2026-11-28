@@ -1,6 +1,6 @@
 // Auto-archive (S-15). No vscode import.
 //
-// Work items in the Done phase longer than `agentdesk.autoArchiveDays`
+// Work items in the Complete phase (formerly Done) longer than `agentdesk.autoArchiveDays`
 // (default 14; 0 = off), measured from `phaseChangedAt`, are archived once a
 // day. Decision (`autoArchiveCandidates`, `isDue`) is pure; `runAutoArchive`
 // runs it under the cross-window vault lock and re-reads the last-run time
@@ -10,7 +10,7 @@
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { findPhase, type Phase } from '../model/phases';
+import { DONE_PHASES, findAnyPhase, findPhase, type Phase } from '../model/phases';
 import { atomicWrite } from '../vault/atomicWrite';
 import type { ItemEntry } from '../vault/itemRepo';
 
@@ -18,9 +18,9 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_AUTO_ARCHIVE_DAYS = 14;
 export const AUTO_ARCHIVE_STATE_FILE = 'auto-archive.json';
 
-/** The Done phase: the one with id `done` (or name "Done"), else the last configured phase. */
+/** The finished phase: Complete (or Done, also by alias), else the last configured phase. */
 export function donePhase(phases: readonly Phase[]): Phase | undefined {
-  return findPhase(phases, 'done') ?? phases[phases.length - 1];
+  return findAnyPhase(phases, DONE_PHASES) ?? phases[phases.length - 1];
 }
 
 /** `agentdesk.autoArchiveDays` as a whole number ≥ 0; anything invalid gives the default. */
@@ -38,7 +38,7 @@ export interface CandidateOptions {
   readonly isBlocked?: (item: ItemEntry) => boolean;
 }
 
-/** Items in Done for longer than `days` (by `phaseChangedAt`), oldest first. Pure. */
+/** Items in the finished phase for longer than `days` (by `phaseChangedAt`), oldest first. Pure. */
 export function autoArchiveCandidates(items: readonly ItemEntry[], opts: CandidateOptions): ItemEntry[] {
   if (opts.days <= 0) return [];
   const done = donePhase(opts.phases);

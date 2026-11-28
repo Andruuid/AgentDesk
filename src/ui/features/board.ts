@@ -1,6 +1,7 @@
 // "AgentDesk: Open Board" (S-10): one kanban board panel per window;
 // running the command again reveals it. S-11: filters and live dots
-// (ctx.liveStatus). S-12: a card click opens the detail panel (OPEN_ITEM_COMMAND).
+// (ctx.liveStatus). S-12: "Item details…" in the card menu opens the detail panel
+// (OPEN_ITEM_COMMAND); a card click opens the chat (handled in BoardPanel).
 // S-16: the search box uses ctx.search; Restore on archived cards runs RESTORE_COMMAND.
 
 import * as vscode from 'vscode';

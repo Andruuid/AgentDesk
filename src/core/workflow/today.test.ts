@@ -98,15 +98,21 @@ describe('buildToday', () => {
     expect(got.stale).toEqual([]);
   });
 
-  it('marks Review idle 8 days as stale, not New idle 30 days; oldest first', () => {
+  it('marks Validating idle 8 days as stale, not Planning idle 30 days; oldest first', () => {
     const items = [
-      item('rev', 'Review', 8),
-      item('new', 'New', 30),
-      item('impl', 'implementation', 12),
-      item('six', 'Review', 6),
+      item('val', 'Validating', 8),
+      item('plan', 'Planning', 30),
+      item('impl', 'implementing', 12),
+      item('six', 'Validating', 6),
+      item('done', 'Complete', 30),
     ];
     const got = buildToday(input({ items }));
-    expect(got.stale.map((s) => s.item.folder)).toEqual(['impl', 'rev']);
+    expect(got.stale.map((s) => s.item.folder)).toEqual(['impl', 'val']);
+  });
+
+  it('counts the older names (Implementation, Review, Bugfix) as stale phases, not New', () => {
+    const items = [item('rev', 'Review', 8), item('new', 'New', 30), item('bug', 'Bugfix', 9)];
+    expect(buildToday(input({ items })).stale.map((s) => s.item.folder)).toEqual(['bug', 'rev']);
   });
 
   it('uses phaseChangedAt and skips archived, live and undated items', () => {

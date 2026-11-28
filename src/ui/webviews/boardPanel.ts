@@ -17,10 +17,17 @@
 // last search. The
 // filter's `showArchived` decides whether archived items are in the model;
 // `restore` runs RESTORE_COMMAND with the item id.
+//
+// A card click posts `openChat`: the item's most recent non-archived session
+// (latestSession) is revealed or opened through OPEN_SESSION_COMMAND (which
+// reuses an open panel), else `agentdesk.newSession` starts one for the item,
+// like the item panel's New Session. `open` (card menu "Item details…") still
+// opens the detail panel.
 
 import * as vscode from 'vscode';
 import { buildBoardModel, phaseForColumn } from '../../core/board/boardModel';
 import { searchBoard } from '../../core/board/boardSearch';
+import { latestSession } from '../../core/board/latestSession';
 import type { SearchService } from '../../core/index/searchService';
 import type { Phase } from '../../core/model/phases';
 import type { ColorTheme } from '../../core/model/projectColors';
@@ -35,11 +42,14 @@ import {
   parseBoardWebviewMessage,
 } from '../../shared/protocol/board';
 import { parseStoredFilter } from '../../shared/boardFilter';
+import { OPEN_SESSION_COMMAND } from '../tree/nodes/sessionNode';
 import { buildWebviewHtml } from './webviewHtml';
 
 export const BOARD_VIEW_TYPE = 'agentdesk.board';
 const WEBVIEW_DIR = ['dist', 'webview'];
 export const FILTER_STATE_KEY = 'agentdesk.board.filter';
+/** `agentdesk.newSession` (features/chat.ts; not imported, to keep the panel free of the chat feature). */
+const NEW_SESSION_COMMAND = 'agentdesk.newSession';
 const LIVE_REFRESH_MS = 100;
 const RESEARCH_MS = 300;
 
@@ -175,6 +185,12 @@ export class BoardPanel implements vscode.Disposable {
       case 'open':
         this.o.openItem?.(msg.itemId);
         return;
+      case 'openChat':
+        this.openChat(msg.itemId);
+        return;
+      case 'newSession':
+        this.newSession(msg.itemId);
+        return;
       case 'filter': {
         void this.o.extension.workspaceState.update(FILTER_STATE_KEY, msg.filter);
         const showArchived = msg.filter.showArchived === true;
@@ -195,6 +211,20 @@ export class BoardPanel implements vscode.Disposable {
         this.o.restore?.(msg.itemId);
         return;
     }
+  }
+
+  /** Reveals or opens the item's most recent session; starts one when it has none. */
+  private openChat(itemId: string): void {
+    const item = this.o.catalog.item(itemId);
+    if (!item) return this.o.log.warn(`Board: ${itemId} is no longer in the catalog, no chat opened`);
+    const session = latestSession(this.o.catalog.sessionsOfItem(item.id));
+    if (session) void vscode.commands.executeCommand(OPEN_SESSION_COMMAND, session.file);
+    else this.newSession(item.id);
+  }
+
+  private newSession(itemId: string): void {
+    if (!this.o.catalog.item(itemId)) return;
+    void vscode.commands.executeCommand(NEW_SESSION_COMMAND, { itemId });
   }
 
   /** Re-runs the last search after catalog changes (coalesced). */

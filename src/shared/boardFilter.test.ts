@@ -18,7 +18,6 @@ const card = (id: string, over: Partial<BoardCard> = {}): BoardCard => ({
   title: id,
   labels: [],
   sessionCount: 0,
-  providers: [],
   ...over,
 });
 
@@ -34,11 +33,10 @@ const columns: BoardColumn[] = [
         title: 'Discount codes',
         labels: [{ name: 'Backend' }],
         branch: 'feature/shop-482-rounding',
-        providers: ['claude-code', 'copilot'],
         sessionCount: 2,
       }),
       card('web/1', { projectSlug: 'web', projectName: 'Web', title: 'Landing page', labels: [{ name: 'ui' }] }),
-      card('shop/7', { title: 'Cart', labels: [{ name: 'backend' }], providers: ['copilot'] }),
+      card('shop/7', { title: 'Cart', labels: [{ name: 'backend' }] }),
     ],
   },
   { id: 'done', name: 'Done', unknown: false, done: true, cards: [card('shop/1', { title: 'Old' })] },
@@ -58,11 +56,6 @@ describe('filterColumns', () => {
     expect(ids(f({ project: 'shop' }))).toEqual(['shop/482', 'shop/7']);
     expect(ids(f({ project: 'shop', label: 'BACKEND' }))).toEqual(['shop/482', 'shop/7']);
     expect(ids(f({ project: 'web', label: 'backend' }))).toEqual([]);
-  });
-
-  it('filters by provider: only items with a session of that provider', () => {
-    expect(ids(f({ provider: 'claude-code' }))).toEqual(['shop/482']);
-    expect(ids(f({ provider: 'copilot' }))).toEqual(['shop/482', 'shop/7']);
   });
 
   it('matches free text in title, key, labels and branch; every term must match', () => {
@@ -121,12 +114,18 @@ describe('filter helpers', () => {
         { slug: 'web', name: 'Web' },
       ],
       labels: ['Backend', 'ui'],
-      providers: ['claude-code', 'copilot'],
     });
-    const o = filterOptions(columns, f({ project: 'gone', label: 'old', provider: 'echo' }));
+    const o = filterOptions(columns, f({ project: 'gone', label: 'old' }));
     expect(o.projects.map((p) => p.slug)).toContain('gone');
     expect(o.labels).toContain('old');
-    expect(o.providers).toContain('echo');
+  });
+
+  it('reads a stored filter from before the provider filter was removed, dropping provider', () => {
+    expect(parseStoredFilter({ project: 'shop', provider: 'copilot', text: '', showDone: true })).toEqual({
+      project: 'shop',
+      text: '',
+      showDone: true,
+    });
   });
 
   it('parses a stored filter, falling back to the empty one', () => {
