@@ -24,6 +24,7 @@ describe('AgentDesk activation', () => {
       'agentdesk.renameItem',
       'agentdesk.changePhase',
       'agentdesk.openVaultFolder',
+      'agentdesk.editProject',
     ]) {
       assert.ok(commands.includes(id), `${id} is not registered`);
     }

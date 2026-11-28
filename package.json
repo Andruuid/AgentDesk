@@ -79,6 +79,12 @@
         "title": "Open Vault Folder",
         "category": "AgentDesk",
         "icon": "$(folder-opened)"
+      },
+      {
+        "command": "agentdesk.editProject",
+        "title": "Edit Project",
+        "category": "AgentDesk",
+        "icon": "$(edit)"
       }
     ],
     "menus": {
@@ -119,6 +125,11 @@
           "command": "agentdesk.openVaultFolder",
           "when": "view == agentdesk.tree && viewItem =~ /^(project|item)/",
           "group": "9_vault@0"
+        },
+        {
+          "command": "agentdesk.editProject",
+          "when": "view == agentdesk.tree && viewItem == project",
+          "group": "2_edit@0"
         }
       ]
     },
@@ -180,7 +191,99 @@
           "markdownDescription": "Chat provider for new sessions. Falls back to another available provider with a notice."
         }
       }
-    }
+    },
+    "colors": [
+      {
+        "id": "agentdesk.projectColor.gray",
+        "description": "AgentDesk palette color \"gray\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#6E7781",
+          "dark": "#8B949E",
+          "highContrast": "#C0C0C0",
+          "highContrastLight": "#4B4B4B"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.red",
+        "description": "AgentDesk palette color \"red\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#CF222E",
+          "dark": "#F85149",
+          "highContrast": "#FF6B6B",
+          "highContrastLight": "#B5200D"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.orange",
+        "description": "AgentDesk palette color \"orange\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#BC4C00",
+          "dark": "#F0883E",
+          "highContrast": "#FFA657",
+          "highContrastLight": "#9A3B00"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.yellow",
+        "description": "AgentDesk palette color \"yellow\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#9A6700",
+          "dark": "#D29922",
+          "highContrast": "#FFD33D",
+          "highContrastLight": "#735C0F"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.green",
+        "description": "AgentDesk palette color \"green\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#1A7F37",
+          "dark": "#3FB950",
+          "highContrast": "#56D364",
+          "highContrastLight": "#116329"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.teal",
+        "description": "AgentDesk palette color \"teal\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#0E7C86",
+          "dark": "#39C5CF",
+          "highContrast": "#56E0E8",
+          "highContrastLight": "#0A5C63"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.blue",
+        "description": "AgentDesk palette color \"blue\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#0969DA",
+          "dark": "#58A6FF",
+          "highContrast": "#79C0FF",
+          "highContrastLight": "#0550AE"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.purple",
+        "description": "AgentDesk palette color \"purple\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#8250DF",
+          "dark": "#BC8CFF",
+          "highContrast": "#D2A8FF",
+          "highContrastLight": "#6639BA"
+        }
+      },
+      {
+        "id": "agentdesk.projectColor.pink",
+        "description": "AgentDesk palette color \"pink\" (projects, labels, phases).",
+        "defaults": {
+          "light": "#BF3989",
+          "dark": "#F778BA",
+          "highContrast": "#FF9BCE",
+          "highContrastLight": "#99286E"
+        }
+      }
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p webview-ui",
