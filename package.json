@@ -548,6 +548,45 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Folder for git worktrees created by \"New Work Item from Ticket Text\", laid out as `<root>/<project>/<item>`. Must be outside the vault. Empty means `C:\\AgentDeskWorktrees` on Windows and `~/AgentDeskWorktrees` elsewhere."
+        },
+        "agentdesk.defaultModels": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "properties": {
+            "copilot": {
+              "type": "string"
+            },
+            "claude-code": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Default model per provider for new sessions, e.g. `{ \"claude-code\": \"opus\" }`. A project's own `defaultModel` wins. Edit it on the AgentDesk settings page (**AgentDesk: Open Settings**)."
+        },
+        "agentdesk.favoriteModels": {
+          "type": "array",
+          "default": [],
+          "scope": "application",
+          "items": {
+            "type": "string",
+            "pattern": "^(copilot|claude-code):.+"
+          },
+          "markdownDescription": "Favourite models, shown first in the chat's model picker. Each entry is `<provider>:<model>`, e.g. `claude-code:opus`."
+        },
+        "agentdesk.defaultReasoningEffort": {
+          "type": "string",
+          "default": "default",
+          "scope": "application",
+          "enum": [
+            "default",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "markdownDescription": "Reasoning effort for new sessions. `default` lets the model decide. Models that don't support effort ignore it."
         }
       }
     },

@@ -139,6 +139,9 @@ done) is automatic and separate from the phase.
 | `agentdesk.vaultPath` | `""` | Vault root folder; must be outside every git repository. Empty means `C:\AgentDeskVault` (Windows) or `~/AgentDeskVault`. Machine scope. |
 | `agentdesk.phases` | `[]` | Phases in board order: names (`"Review"`) or `{ "name": "Review", "color": "orange", "icon": "eye" }`. Empty, or any invalid entry, means the defaults. |
 | `agentdesk.defaultProvider` | `copilot` | Provider for new sessions: `copilot` (Copilot SDK, else `vscode.lm`) or `claude-code` (Anthropic billing). |
+| `agentdesk.defaultModels` | `{}` | Default model per provider for new sessions, e.g. `{ "claude-code": "opus" }`. A project's `defaultModel` wins. |
+| `agentdesk.favoriteModels` | `[]` | Favourite models (`<provider>:<model>`), listed first in the chat's model picker. |
+| `agentdesk.defaultReasoningEffort` | `default` | Reasoning effort for new sessions: `default` (model decides), `low`, `medium`, `high`, `xhigh`, `max`. |
 | `agentdesk.notifications` | `true` | Notify with "Open" when a session in a hidden or unfocused panel finishes, fails or needs input. A project turns them off with `notify: false`. |
 | `agentdesk.autoArchiveDays` | `14` | Work items in Done for longer than this are archived once a day (with Undo). `0` turns auto-archive off. |
 | `agentdesk.allowRepoLocalContext` | `false` | Offers **Create Repo-Local Context Folder** (see [Safety](#safety)). |
