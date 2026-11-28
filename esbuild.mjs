@@ -3,6 +3,11 @@
 // worker_threads Worker). `node:sqlite` is Node's built-in SQLite (the
 // extension host of VS Code >= 1.146 runs Node 24), so it stays external.
 // The webview package is built by Vite from webview-ui/ (S-05).
+// S-33: pdfjs-dist (legacy build, ESM) is bundled into dist/indexWorker.js
+// as CJS and loaded lazily on the first PDF (see src/core/index/pdfText.ts);
+// checked under VS Code's runtime (ELECTRON_RUN_AS_NODE). Its optional
+// @napi-rs/canvas is only probed via createRequire at runtime: not bundled,
+// not shipped.
 import * as esbuild from 'esbuild';
 
 const production = process.argv.includes('--production');

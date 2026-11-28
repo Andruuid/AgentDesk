@@ -118,7 +118,7 @@ describe('itemDocument / contextDocument / projectDocument', () => {
 
   it('context: text for md/txt, name only for others (S-33 hook)', () => {
     expect(contextTextKind('a/ticket.MD', 10)).toBe('text');
-    expect(contextTextKind('a/spec.pdf', 10)).toBe('none');
+    expect(contextTextKind('a/spec.pdf', 10)).toBe('pdf');
     expect(contextTextKind('a/huge.txt', 1e9)).toBe('none');
     const doc = contextDocument({ file: 'f', itemId: 'i', name: 'sub/ticket.md', archived: true, mtime: 0 }, 'text', 'hi');
     expect(doc.rows.map((r) => r.kind)).toEqual(['title', 'context']);

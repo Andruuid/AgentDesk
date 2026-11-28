@@ -22,7 +22,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import type { FileChange } from '../vault/changeBatcher';
 import { pathKey } from '../vault/sessionRepo';
-import { FtsStore, IndexNotReadyError, removeDatabaseFiles } from './ftsStore';
+import { FtsStore, IndexNotReadyError, removeDatabaseFiles, SCHEMA_VERSION } from './ftsStore';
 import type { FromWorker, ToWorker, WorkerInit } from './indexProtocol';
 import { IndexUpdater } from './indexUpdater';
 import { NameIndex } from './nameIndex';
@@ -60,7 +60,7 @@ function getStore(): FtsStore | undefined {
   if (store) return store;
   try {
     store = FtsStore.open(dbFile, { readOnly: !writer });
-    if (store.fresh) log('info', 'Search index: created schema v2; building it in the background.');
+    if (store.fresh) log('info', `Search index: created schema v${SCHEMA_VERSION}; building it in the background.`);
   } catch (err) {
     if (!(err instanceof IndexNotReadyError)) log('error', `Search index: cannot open ${dbFile}: ${String(err)}`);
     return undefined;

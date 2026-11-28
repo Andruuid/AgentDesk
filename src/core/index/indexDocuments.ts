@@ -11,8 +11,9 @@
 // Items (S-32): a title row (key + title), a `meta` row (labels, branch,
 // project name, phase) and a `notes` row (the body of `item.md`). Context
 // files: a title row (the path inside `context/`) and, for md/txt, a
-// `context` row with the text. Other files (PDFs: S-33) are indexed by name
-// only; `contextTextKind` is the hook S-33 extends. Projects carry no rows:
+// `context` row with the text; PDFs (S-33): the same, with the text pdfText.ts
+// extracts in the worker (cached per file in the index); other files by name
+// only. Projects carry no rows:
 // their name is stored for the item rows and for display.
 
 import * as path from 'node:path';
@@ -27,6 +28,8 @@ export const TITLE_TURN = -1;
 export const MAX_ROW_CHARS = 1_000_000;
 /** Context files larger than this are indexed by name only. */
 export const MAX_CONTEXT_TEXT_BYTES = 8 * 1024 * 1024;
+/** PDFs larger than this are indexed by name only (S-33). */
+export const MAX_PDF_BYTES = 100 * 1024 * 1024;
 
 export type RowKind = 'title' | Turn['kind'] | 'meta' | 'notes' | 'context';
 export type DocKind = 'session' | 'item' | 'context' | 'project';
@@ -95,8 +98,8 @@ export interface ContextRef {
   readonly mtime: number;
 }
 
-/** How the text of a context file is obtained: `text` (read as UTF-8), `none` (name only; S-33 adds `pdf`). */
-export type ContextTextKind = 'text' | 'none';
+/** How the text of a context file is obtained: `text` (read as UTF-8), `pdf` (pdfText.ts, S-33), `none` (name only). */
+export type ContextTextKind = 'text' | 'pdf' | 'none';
 
 export interface ContextDoc {
   readonly kind: 'context';
@@ -122,10 +125,12 @@ export type IndexDoc = SessionDoc | ItemDoc | ContextDoc | ProjectDoc;
 
 const TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.text', '.log', '.csv', '.json', '.yaml', '.yml']);
 
-/** Which extractor a context file gets. S-33 hook: `.pdf` -> 'pdf'. */
+/** Which extractor a context file gets. */
 export function contextTextKind(file: string, size: number): ContextTextKind {
+  const ext = path.extname(file).toLowerCase();
+  if (ext === '.pdf') return size <= MAX_PDF_BYTES ? 'pdf' : 'none';
   if (size > MAX_CONTEXT_TEXT_BYTES) return 'none';
-  return TEXT_EXTENSIONS.has(path.extname(file).toLowerCase()) ? 'text' : 'none';
+  return TEXT_EXTENSIONS.has(ext) ? 'text' : 'none';
 }
 
 /** Builds the index document for one session file's text. */
@@ -204,7 +209,14 @@ export function contextDocument(ref: ContextRef, textKind: ContextTextKind, text
 /** Builds the (row-less) document of a `project.md`: its display name. */
 export function projectDocument(ref: { file: string; slug: string; archived: boolean }, text: string): ProjectDoc {
   const parsed = parseProjectFile(text);
-  return { kind: 'project', file: ref.file, slug: ref.slug, name: parsed.project?.name ?? ref.slug, archived: ref.archived, rows: [] };
+  return {
+    kind: 'project',
+    file: ref.file,
+    slug: ref.slug,
+    name: parsed.project?.name ?? ref.slug,
+    archived: ref.archived,
+    rows: [],
+  };
 }
 
 /** The searchable text of one turn. */

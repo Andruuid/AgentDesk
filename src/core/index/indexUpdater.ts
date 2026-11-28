@@ -23,6 +23,10 @@
 // `projects/<p>/project.md`, `…/items/<f>/item.md`, `…/items/<f>/sessions/*.md`
 // and every file in `…/items/<f>/context/` (depth ≤ 6), each also below
 // `archive/`. Temp files of atomicWrite and dot-files are skipped.
+//
+// PDFs in `context/` (S-33): text from pdfText.ts (time-boxed, yields between
+// pages), cached in the store by path + mtime + size, so an unchanged PDF is
+// never parsed twice (also not by a rebuild). No text -> name only.
 
 import { promises as fs, type Dirent, type Stats } from 'node:fs';
 import * as path from 'node:path';
@@ -41,7 +45,15 @@ import {
   type DocKind,
   type IndexDoc,
 } from './indexDocuments';
-import { IndexManifest, planScan, sameStamp, type ManifestEntry, type ScanPlan, type ScannedFile } from './indexManifest';
+import {
+  IndexManifest,
+  planScan,
+  sameStamp,
+  type ManifestEntry,
+  type ScanPlan,
+  type ScannedFile,
+} from './indexManifest';
+import { extractPdfText } from './pdfText';
 
 const PROJECTS_DIR = 'projects';
 const PROJECT_FILE = 'project.md';
@@ -178,6 +190,8 @@ export interface UpdaterHost {
 export interface UpdaterOptions {
   readonly holdMs?: number;
   readonly now?: () => number;
+  /** PDF text extractor (tests count calls). Default: pdfText.ts. */
+  readonly extractPdf?: typeof extractPdfText;
 }
 
 export class IndexUpdater {
@@ -185,6 +199,7 @@ export class IndexUpdater {
   private readonly held = new Map<string, number>();
   private readonly holdMs: number;
   private readonly now: () => number;
+  private readonly extractPdf: typeof extractPdfText;
 
   constructor(
     private readonly store: FtsStore,
@@ -194,6 +209,7 @@ export class IndexUpdater {
     this.manifest = new IndexManifest(store.manifest());
     this.holdMs = options.holdMs ?? DEFAULT_HOLD_MS;
     this.now = options.now ?? Date.now;
+    this.extractPdf = options.extractPdf ?? extractPdfText;
   }
 
   /** Empties the index (Rebuild Search Index); the next `full` re-reads everything. */
@@ -215,7 +231,10 @@ export class IndexUpdater {
     const plan = planScan(this.manifest, scanned, { full: true, counterpart: (f) => counterpartOf(root, f) });
     this.held.clear();
     const finished = await this.apply(root, plan, 'now');
-    if (finished) this.store.setComplete(true);
+    if (finished) {
+      this.store.setComplete(true);
+      this.store.prunePdfCache();
+    }
     return plan;
   }
 
@@ -384,8 +403,12 @@ export class IndexUpdater {
       }
       case 'context': {
         const textKind = contextTextKind(file, stamp.size);
-        // S-33 hook: 'pdf' extraction goes here.
-        const text = textKind === 'text' ? await fs.readFile(file, 'utf8') : undefined;
+        const text =
+          textKind === 'text'
+            ? await fs.readFile(file, 'utf8')
+            : textKind === 'pdf'
+              ? await this.pdfText(file, stamp)
+              : undefined;
         return contextDocument(
           { file, itemId: info.itemId!, name: info.name!, archived: info.archived, mtime: stamp.mtime },
           textKind,
@@ -398,6 +421,24 @@ export class IndexUpdater {
           await fs.readFile(file, 'utf8'),
         );
     }
+  }
+
+  /** Text of a PDF: from the cache when its stamp is unchanged (AC4), else extracted and cached. */
+  private async pdfText(file: string, stamp: { mtime: number; size: number }): Promise<string | undefined> {
+    const cached = this.store.cachedPdfText(file, stamp);
+    if (cached) return cached.text || undefined;
+    const data = await fs.readFile(file);
+    const result = await this.extractPdf(data, { yield: this.host.yield });
+    if (result.reason?.startsWith('error')) {
+      this.host.log('warn', `Search index: no text from ${file} (${result.reason}); indexed by name.`);
+    } else if (result.reason) {
+      this.host.log(
+        'info',
+        `Search index: ${file}: text of ${result.read} of ${result.pages} pages (${result.reason}).`,
+      );
+    }
+    this.store.putPdfText(file, stamp, result);
+    return result.text || undefined;
   }
 
   /** The project's name: its own `project.md` (archived or live), else the other one, else the slug. */

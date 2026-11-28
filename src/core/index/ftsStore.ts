@@ -1,4 +1,4 @@
-// SQLite FTS5 store of the search index (S-31, schema v2 in S-32). No vscode import.
+// SQLite FTS5 store of the search index (S-31, schema v2 in S-32, v3 in S-33). No vscode import.
 //
 // Engine: Node's built-in `node:sqlite` (no native module, no WASM). Checked
 // in S-31 step 1 against VS Code 1.148's runtime run as Node
@@ -16,7 +16,7 @@
 // File: `<globalStorage>/index/search-v1.sqlite` (the name is kept from v1;
 // the schema version is `PRAGMA user_version`).
 //
-// Schema v2 (S-32; v1 was S-31's `docs` + `turns_fts`):
+// Schema v3 (S-33: v2 of S-32 plus `pdf_text`; v1 was S-31's `docs` + `turns_fts`):
 // - `manifest`: one row per indexed vault file (the index manifest, see
 //   indexManifest.ts): `key` = pathKey(file), real path, kind (`session` |
 //   `item` | `context` | `project`), archived (from the location, S-15), and
@@ -24,7 +24,7 @@
 // - `sessions` (session id, item id, title, updated, provider), `items`
 //   (item id, project slug, key, title, phase, labels as JSON, branch,
 //   updated), `context_files` (item id, name inside `context/`, text kind:
-//   `text` | `none`, S-33 adds `pdf`; updated) and `projects` (slug, name):
+//   `text` | `none` | `pdf` (S-33); updated) and `projects` (slug, name):
 //   per-kind metadata keyed by `doc` = manifest id.
 // - `content_fts`: FTS5 over `text` (+ `kind` UNINDEXED), tokenizer unicode61
 //   with diacritics removed, prefix indexes for 2 and 3 characters. Rows:
@@ -33,15 +33,24 @@
 //   rowid range instead of scanning the table.
 // - `meta`: `complete` = '1' once a full pass over the vault has finished
 //   (readers report results as partial before that).
+// - `pdf_text` (v3, S-33): the PDF extraction cache, keyed by pathKey + the
+//   mtime/size the PDF had when it was read; holds the extracted text (or ''
+//   for "no text") and the status (`text` | `partial` | `none`, pdfText.ts).
+//   A PDF whose stamp is unchanged is never parsed again (AC4), also not by
+//   Rebuild Search Index: `reset()` keeps this table (its rows are only valid
+//   for their exact stamp anyway). Rows follow renames and are dropped with
+//   their document.
 //
-// Migration rules: the writer creates v2 on an empty file. A file at any
-// other user_version (v1, or a newer schema written by a newer AgentDesk) is
-// reset in place -- every table dropped, v2 created -- and rebuilt in the
+// Migration rules: the writer creates v3 on an empty file. A file at any
+// other user_version (v1, v2, or a newer schema written by a newer AgentDesk)
+// is reset in place -- every table dropped, v3 created -- and rebuilt in the
 // background by the next full pass; a file SQLite cannot read (corrupt) is
 // deleted and recreated. In place first because on Windows a file another
 // window's reader has open cannot be deleted. It is only a cache of the
-// vault. Readers never migrate: a missing or non-v2 file reads as "not ready"
-// until the writer has built it.
+// vault. Readers never migrate: a missing or older/newer file reads as "not
+// ready" until the writer has built it. v2 -> v3 is a reset rather than an
+// additive CREATE TABLE because v2 indexed PDFs by name only and its manifest
+// says they are unchanged: only a rebuild re-reads them.
 //
 // Matching: every query token must match (implicit AND); the last token is a
 // prefix query (`"roundin"*` finds "rounding"), which is what typing needs
@@ -54,11 +63,22 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { pathKey } from '../vault/sessionRepo';
 import type { DocKind, IndexDoc, RowKind } from './indexDocuments';
 import type { FileStamp, ManifestEntry } from './indexManifest';
+import type { PdfTextStatus } from './pdfText';
 
 export type { FileStamp } from './indexManifest';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const INDEX_FILE_NAME = 'search-v1.sqlite';
+/** Tables `reset()` keeps (the PDF extraction cache). */
+const KEPT_ON_RESET = ['pdf_text'];
+
+/** A cached PDF extraction (see pdfText.ts). */
+export interface CachedPdfText {
+  readonly status: PdfTextStatus;
+  readonly text: string;
+  readonly pages: number;
+}
+
 /** Room for this many rows (turns + title) per document in the rowid space. */
 export const ROWS_PER_DOC = 1_048_576;
 
@@ -146,6 +166,14 @@ CREATE TABLE context_files (
   updated TEXT NOT NULL
 );
 CREATE TABLE projects (doc INTEGER PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pdf_text (
+  key TEXT PRIMARY KEY,
+  mtime REAL NOT NULL,
+  size INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  pages INTEGER NOT NULL,
+  text TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE content_fts USING fts5(
   text,
   kind UNINDEXED,
@@ -183,7 +211,7 @@ export class FtsStore {
 
   /**
    * Opens (writer: creates, migrates or rebuilds) the index. A reader throws
-   * IndexNotReadyError while the file is missing or not schema v2.
+   * IndexNotReadyError while the file is missing or not at SCHEMA_VERSION.
    */
   static open(file: string, options: { readOnly: boolean }): FtsStore {
     return options.readOnly ? openReader(file) : openWriter(file);
@@ -215,16 +243,16 @@ export class FtsStore {
 
   setComplete(complete: boolean): void {
     this.assertWritable();
-    this.stmt("INSERT INTO meta (key, value) VALUES ('complete', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
-      complete ? '1' : '0',
-    );
+    this.stmt(
+      "INSERT INTO meta (key, value) VALUES ('complete', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(complete ? '1' : '0');
   }
 
-  /** Drops everything and recreates schema v2 in place (Rebuild Search Index). */
+  /** Drops everything but the PDF cache and recreates the schema in place (Rebuild Search Index). */
   reset(): void {
     this.assertWritable();
     this.stmts.clear();
-    resetSchema(this.db);
+    resetSchema(this.db, KEPT_ON_RESET);
     this.writes++;
   }
 
@@ -289,6 +317,7 @@ export class FtsStore {
         archived ? 1 : 0,
         fromKey,
       );
+      if (toKey !== fromKey) this.stmt('UPDATE pdf_text SET key = ? WHERE key = ?').run(toKey, fromKey);
     });
     this.writes++;
   }
@@ -299,6 +328,39 @@ export class FtsStore {
     const key = pathKey(fileOrKey);
     this.transaction(() => this.removeInTx(key));
     this.writes++;
+  }
+
+  /** The cached extraction of a PDF if its stamp is unchanged. */
+  cachedPdfText(file: string, stamp: FileStamp): CachedPdfText | undefined {
+    const r = this.stmt('SELECT status, pages, text FROM pdf_text WHERE key = ? AND mtime = ? AND size = ?').get(
+      pathKey(file),
+      stamp.mtime,
+      stamp.size,
+    );
+    if (!r) return undefined;
+    return { status: String(r.status) as PdfTextStatus, pages: Number(r.pages), text: String(r.text) };
+  }
+
+  /** Stores (replaces) the extraction of a PDF for its stamp. */
+  putPdfText(file: string, stamp: FileStamp, result: CachedPdfText): void {
+    this.assertWritable();
+    this.stmt(
+      `INSERT INTO pdf_text (key, mtime, size, status, pages, text) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, status = excluded.status,
+         pages = excluded.pages, text = excluded.text`,
+    ).run(pathKey(file), stamp.mtime, stamp.size, result.status, result.pages, result.text);
+    this.writes++;
+  }
+
+  /** Drops cache rows of PDFs no longer indexed (after a full pass). */
+  prunePdfCache(): void {
+    this.assertWritable();
+    this.stmt('DELETE FROM pdf_text WHERE key NOT IN (SELECT key FROM manifest)').run();
+  }
+
+  /** Number of PDF cache rows (tests, logs). */
+  pdfCacheSize(): number {
+    return Number(this.stmt('SELECT count(*) AS n FROM pdf_text').get()?.n ?? 0);
   }
 
   /** Number of indexed files (all kinds). */
@@ -461,6 +523,7 @@ export class FtsStore {
     const id = Number(existing.id);
     this.deleteRows(id, String(existing.kind) as DocKind);
     this.stmt('DELETE FROM manifest WHERE id = ?').run(id);
+    this.stmt('DELETE FROM pdf_text WHERE key = ?').run(key);
   }
 
   private deleteRows(id: number, kind: DocKind): void {
@@ -530,7 +593,7 @@ function initWriter(file: string): FtsStore {
       db.prepare('SELECT count(*) FROM manifest').get();
       return new FtsStore(db, false);
     }
-    // Empty file, v1 (S-31) or a newer schema: (re)create v2 in place.
+    // Empty file, v1 (S-31), v2 (S-32) or a newer schema: (re)create the schema in place.
     resetSchema(db);
     return new FtsStore(db, false, true);
   } catch (err) {
@@ -539,14 +602,15 @@ function initWriter(file: string): FtsStore {
   }
 }
 
-/** Drops every table and creates schema v2, in one transaction. */
-function resetSchema(db: DatabaseSync): void {
+/** Drops every table (but `keep`) and creates the schema, in one transaction. */
+function resetSchema(db: DatabaseSync, keep: readonly string[] = []): void {
   db.exec('BEGIN');
   try {
     const objects = db
       .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
       .all()
-      .map((r) => ({ name: String(r.name), virtual: /^CREATE VIRTUAL/i.test(String(r.sql ?? '')) }));
+      .map((r) => ({ name: String(r.name), virtual: /^CREATE VIRTUAL/i.test(String(r.sql ?? '')) }))
+      .filter((o) => !keep.includes(o.name));
     // Virtual tables first: dropping one drops its shadow tables.
     for (const o of objects.filter((x) => x.virtual)) db.exec(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '""')}"`);
     for (const o of objects.filter((x) => !x.virtual)) db.exec(`DROP TABLE IF EXISTS "${o.name.replace(/"/g, '""')}"`);
